@@ -1,4 +1,5 @@
 data/
+artifacts/
 runs/*
 !runs/
 !runs/interactive_maze/
