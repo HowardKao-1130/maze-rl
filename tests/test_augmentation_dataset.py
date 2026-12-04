@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 import numpy as np
+import pytest
 
 from maze_rl.maze.augmentation_dataset import (
     build_mixed_family_es_arrays,
@@ -72,6 +73,37 @@ def test_split_keeps_layout_families_atomic(tmp_path):
         for family in split_families
     )
     assert all(splits.values())
+
+
+def test_split_allows_empty_splits(tmp_path):
+    path = tmp_path / "failure_runs.jsonl"
+    write_failure_log(path)
+    families = group_source_tasks(load_failure_log(path))
+
+    splits = split_source_families(
+        families,
+        train_fraction=0,
+        validation_fraction=0,
+        test_fraction=1,
+    )
+
+    assert splits["train"] == []
+    assert splits["validation"] == []
+    assert len(splits["test"]) == len(families)
+
+
+def test_split_rejects_negative_fraction(tmp_path):
+    path = tmp_path / "failure_runs.jsonl"
+    write_failure_log(path)
+    families = group_source_tasks(load_failure_log(path))
+
+    with pytest.raises(ValueError, match="non-negative"):
+        split_source_families(
+            families,
+            train_fraction=-0.1,
+            validation_fraction=0.1,
+            test_fraction=1,
+        )
 
 
 def test_split_arrays_include_inverse_family_weights(tmp_path):

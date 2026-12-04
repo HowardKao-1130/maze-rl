@@ -136,8 +136,10 @@ def split_source_families(
         [train_fraction, validation_fraction, test_fraction],
         dtype=float,
     )
-    if np.any(fractions <= 0) or not np.isclose(fractions.sum(), 1):
-        raise ValueError("Split fractions must be positive and sum to one.")
+    if np.any(fractions < 0) or not np.isclose(fractions.sum(), 1):
+        raise ValueError(
+            "Split fractions must be non-negative and sum to one."
+        )
     if len(families) < 3:
         raise ValueError("At least three source families are required.")
 
@@ -157,6 +159,11 @@ def split_source_families(
     current_histograms = np.zeros_like(target_histograms)
     current_counts = np.zeros(3, dtype=float)
     target_counts = fractions * len(tasks)
+    active_split_indices = [
+        split_index
+        for split_index, fraction in enumerate(fractions)
+        if fraction > 0
+    ]
 
     rng = np.random.default_rng(seed)
     ordered_families = list(families)
@@ -167,7 +174,7 @@ def split_source_families(
     for family in ordered_families:
         histogram = family_histograms[family.family_id]
         scores = []
-        for split_index in range(3):
+        for split_index in active_split_indices:
             before = current_histograms[split_index]
             after = before + histogram
             target = target_histograms[split_index]
@@ -182,7 +189,7 @@ def split_source_families(
                 - target_counts[split_index],
             )
             scores.append(score - 10 * count_overfill)
-        split_index = int(np.argmax(scores))
+        split_index = active_split_indices[int(np.argmax(scores))]
         assignments[split_index].append(family)
         current_histograms[split_index] += histogram
         current_counts[split_index] += len(family.tasks)
