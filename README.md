@@ -62,17 +62,6 @@ can be changed with `--failure-log`.
 
 ## Command Reference
 
-## Artifact releases
-
-Versioned datasets and complete best checkpoints can be inventoried and packed
-into GitHub-ready archives. See [docs/artifact_releases.md](docs/artifact_releases.md)
-for the release policy, checksums, and fine-tuning commands:
-
-```bash
-python scripts/release_artifacts.py inventory
-python scripts/release_artifacts.py export --version v3
-```
-
 The commands below use automatic dataset naming and store generated
 datasets under `data/datasets`. Replace `<dataset-name>` with the directory
 name printed by dataset generation, or pass an explicit dataset directory.
@@ -823,4 +812,15 @@ Open an existing task video with:
 
 ```bash
 python scripts/open_q_video.py --algorithm q_learning --task-index 0
+```
+
+## Artifact releases
+
+Versioned datasets and complete best checkpoints can be inventoried and packed
+into GitHub-ready archives. See [docs/artifact_releases.md](docs/artifact_releases.md)
+for the release policy, checksums, and fine-tuning commands:
+
+```bash
+python scripts/release_artifacts.py inventory
+python scripts/release_artifacts.py export --version v3
 ```
