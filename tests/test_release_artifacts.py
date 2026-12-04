@@ -59,6 +59,9 @@ def test_export_contains_manifest_hashes_and_release_files(tmp_path):
     output_root = tmp_path / "artifacts"
     write_dataset(data_root, "v3_dataset_demo")
     write_model(runs_root, "v3_dataset_demo", "ppo", complete=True)
+    tuning_root = runs_root / "v3_dataset_demo" / "tuning"
+    tuning_root.mkdir(parents=True)
+    (tuning_root / "tuning_results.csv").write_text("trial,objective\n1,0.9\n")
 
     stage_dir, archive_path = export_release(
         data_root=data_root,
@@ -73,6 +76,7 @@ def test_export_contains_manifest_hashes_and_release_files(tmp_path):
     assert manifest["source_commit"] == "test-commit"
     assert "datasets/v3_dataset_demo/train.npz" in paths
     assert "models/v3_dataset_demo/ppo/best_checkpoint.pt" in paths
+    assert "tuning/v3_dataset_demo/tuning_results.csv" in paths
     assert all(len(entry["sha256"]) == 64 for entry in manifest["files"])
 
     with tarfile.open(archive_path, "r:gz") as archive:

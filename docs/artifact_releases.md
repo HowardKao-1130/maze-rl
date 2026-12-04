@@ -12,11 +12,13 @@ The release exporter includes:
 - complete dataset bundles and their metadata;
 - complete agents' `best_checkpoint.pt` files;
 - training summaries and available tuned configuration files;
+- aggregate `tuning_results.csv` when a tuning study is available;
 - a generated README and checksummed `manifest.json`.
 
-It excludes tuning trials, intermediate checkpoints, plots, metrics histories,
-and resumable `training_state.pt` files by default. Those files remain useful
-for local investigation but are not required for inference or fine-tuning.
+It excludes tuning trial directories, intermediate checkpoints, plots, metrics
+histories, and resumable `training_state.pt` files by default. Those files
+remain useful for local investigation but are not required for inference or
+fine-tuning.
 
 The current labels are:
 

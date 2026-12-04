@@ -206,6 +206,11 @@ def build_release_inventory(
                 "name": dataset.name,
                 "source_path": str(dataset.source_path),
                 "metadata": dataset.metadata,
+                "tuning_results_path": (
+                    str(runs_root / dataset.name / "tuning" / "tuning_results.csv")
+                    if (runs_root / dataset.name / "tuning" / "tuning_results.csv").is_file()
+                    else None
+                ),
             }
             for dataset in datasets
         ],
@@ -386,6 +391,15 @@ def export_release(
         for path in copied:
             record(path, "dataset")
 
+        tuning_results_path = dataset.get("tuning_results_path")
+        if tuning_results_path is not None:
+            tuning_results = (
+                stage_dir / "tuning" / dataset["name"] / "tuning_results.csv"
+            )
+            tuning_results.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(tuning_results_path, tuning_results)
+            record(tuning_results, "tuning_results")
+
     exported_models: list[dict[str, Any]] = []
     for model in inventory["models"]:
         model_root = (
@@ -437,6 +451,11 @@ def export_release(
                 "name": dataset["name"],
                 "metadata": dataset["metadata"],
                 "directory": f"datasets/{dataset['name']}",
+                "tuning_results": (
+                    None
+                    if dataset.get("tuning_results_path") is None
+                    else f"tuning/{dataset['name']}/tuning_results.csv"
+                ),
             }
             for dataset in inventory["datasets"]
         ],
