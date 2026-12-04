@@ -1,4 +1,4 @@
-"""Build one maze and compare the latest trained agents in parallel."""
+"""Build one maze and compare trained agents in parallel."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
 import sys
 from uuid import uuid4
@@ -21,7 +22,7 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 import matplotlib.pyplot as plt
-from matplotlib.widgets import Button, RadioButtons, TextBox
+from matplotlib.widgets import Button, RadioButtons, Slider, TextBox
 import numpy as np
 import torch
 
@@ -37,8 +38,6 @@ from scripts.evaluate import (
 
 
 TARGET_ALGORITHMS = ("a2c", "dqn", "grpo", "ppo", "reinforce")
-GENERATION_BY_TIER = {"low": "v1", "med": "v2", "high": "v3"}
-TIER_PRIORITY = {"low": 1, "med": 2, "high": 3}
 PANEL_ROWS = 2
 PANEL_COLUMNS = 3
 SOURCE_PANEL = (0, 0)
@@ -53,6 +52,9 @@ DEFAULT_HEIGHT = 11
 DEFAULT_WIDTH = 11
 DEFAULT_MAX_STEPS = 200
 DEFAULT_FRAME_INTERVAL_MS = 250
+FRAME_INTERVAL_STEP_MS = 50
+VALUE_FRAME_INTERVAL_MS = 400
+VALUE_MAX_FRAME_INTERVAL_MS = 1200
 DEFAULT_FAILURE_LOG = (
     REPO_ROOT / "runs" / "interactive_maze" / "failure_runs.jsonl"
 )
@@ -65,6 +67,14 @@ RANDOM_TASK_SPLITS = {
     ),
 }
 LOOP_REPEAT_LIMIT = 3
+ACTION_DELTAS = {
+    0: (0, -1),
+    1: (0, 1),
+    2: (-1, 0),
+    3: (1, 0),
+}
+ACTION_LABELS = ("up", "down", "left", "right")
+VALUE_HIGHLIGHT = (1.0, 1.0, 0.0)
 
 
 @dataclass(frozen=True)
@@ -73,6 +83,13 @@ class AvailableAgent:
     algorithm: str
     tier: str
     checkpoint: Path
+
+    @property
+    def version(self) -> str:
+        prefix = f"{self.algorithm}_"
+        if self.name.startswith(prefix):
+            return self.name[len(prefix):]
+        return self.tier
 
 
 @dataclass(frozen=True)
@@ -98,6 +115,8 @@ class MazeRunState:
     goal: tuple[int, int] | None = None
     agent_position: tuple[int, int] | None = None
     current_observation: np.ndarray | None = None
+    current_action_values: np.ndarray | None = None
+    value_position: tuple[int, int] | None = None
     rollout_positions: list[tuple[int, int]] = field(default_factory=list)
     rollout_actions: list[int] = field(default_factory=list)
     rollout_info: list[dict] = field(default_factory=list)
@@ -106,6 +125,7 @@ class MazeRunState:
     )
     face_annotation: object | None = None
     message_annotation: object | None = None
+    value_annotations: list[object] = field(default_factory=list)
     outcome_face: str | None = None
     load_error: str | None = None
 
@@ -117,28 +137,45 @@ class TaskRowTextBox(TextBox):
         self.stop_typing()
 
 
+def _agent_panel_positions(agent_count: int) -> tuple[tuple[int, int], ...]:
+    return tuple(
+        (
+            (index + 1) // PANEL_COLUMNS,
+            (index + 1) % PANEL_COLUMNS,
+        )
+        for index in range(agent_count)
+    )
+
+
 def discover_available_agents(
     repo_root: Path = REPO_ROOT,
+    algorithm: str | None = None,
 ) -> list[AvailableAgent]:
-    """Find the latest completed checkpoint for each target algorithm.
+    """Find completed checkpoints for the requested or latest algorithms.
 
-    Dataset directories are discovered rather than hard-coded. A high-tier
-    checkpoint wins over medium and low, and incomplete training runs are
-    ignored so their panels remain reserved.
+    Dataset directories are discovered rather than hard-coded. Without an
+    algorithm filter, the highest numbered version is selected for each target
+    algorithm. With a filter, every completed version of that algorithm is
+    returned. Incomplete training runs are ignored.
     """
-    available_by_algorithm: dict[str, AvailableAgent] = {}
+    candidates: list[tuple[str, str, str, Path]] = []
     runs_root = repo_root / "runs" / "dnn"
     for training_root in sorted(runs_root.glob("*/training")):
         dataset_name = training_root.parent.name
-        tier = _dataset_tier(repo_root, dataset_name)
-        if tier is None:
+        version = _dataset_version(dataset_name)
+        if version is None:
             continue
 
         for algorithm_root in sorted(training_root.iterdir()):
             if not algorithm_root.is_dir():
                 continue
-            algorithm = algorithm_root.name
-            if algorithm not in TARGET_ALGORITHMS:
+            candidate_algorithm = algorithm_root.name
+            if candidate_algorithm not in TARGET_ALGORITHMS:
+                continue
+            if (
+                algorithm is not None
+                and candidate_algorithm != algorithm
+            ):
                 continue
             checkpoint = algorithm_root / "best_checkpoint.pt"
             summary_path = (
@@ -157,22 +194,84 @@ def discover_available_agents(
             if summary.get("status") == "running":
                 continue
 
-            candidate = AvailableAgent(
-                name=f"{algorithm}_{GENERATION_BY_TIER[tier]}",
-                algorithm=algorithm,
-                tier=tier,
+            candidates.append(
+                (candidate_algorithm, version, dataset_name, checkpoint)
+            )
+
+    if algorithm is None:
+        latest_by_algorithm: dict[str, tuple[str, str, str, Path]] = {}
+        for candidate in candidates:
+            candidate_algorithm, version, dataset_name, _ = candidate
+            current = latest_by_algorithm.get(candidate_algorithm)
+            if current is None or _version_sort_key(candidate) > _version_sort_key(
+                current
+            ):
+                latest_by_algorithm[candidate_algorithm] = candidate
+        candidates = list(latest_by_algorithm.values())
+
+    duplicate_versions: dict[tuple[str, str], int] = {}
+    for candidate_algorithm, version, _dataset_name, _checkpoint in candidates:
+        key = (candidate_algorithm, version)
+        duplicate_versions[key] = duplicate_versions.get(key, 0) + 1
+
+    available_agents = []
+    used_names: set[str] = set()
+    for candidate_algorithm, version, dataset_name, checkpoint in candidates:
+        label = version
+        if duplicate_versions[(candidate_algorithm, version)] > 1:
+            label = f"{version}_{_dataset_descriptor(dataset_name, version)}"
+        name = f"{candidate_algorithm}_{label}"
+        if name in used_names:
+            suffix = 2
+            while f"{name}_{suffix}" in used_names:
+                suffix += 1
+            name = f"{name}_{suffix}"
+        used_names.add(name)
+        available_agents.append(
+            AvailableAgent(
+                name=name,
+                algorithm=candidate_algorithm,
+                tier=name[len(candidate_algorithm) + 1 :],
                 checkpoint=checkpoint,
             )
-            current = available_by_algorithm.get(algorithm)
-            if current is None or TIER_PRIORITY[tier] > TIER_PRIORITY[
-                current.tier
-            ]:
-                available_by_algorithm[algorithm] = candidate
+        )
 
     return sorted(
-        available_by_algorithm.values(),
-        key=lambda option: TARGET_ALGORITHMS.index(option.algorithm),
+        available_agents,
+        key=lambda option: (
+            TARGET_ALGORITHMS.index(option.algorithm),
+            _version_label_sort_key(option.version),
+            option.name,
+        ),
     )
+
+
+_DATASET_VERSION_PATTERN = re.compile(r"^(v\d+)(?:_|$)")
+
+
+def _dataset_version(dataset_name: str) -> str | None:
+    match = _DATASET_VERSION_PATTERN.match(dataset_name)
+    return None if match is None else match.group(1)
+
+
+def _version_sort_key(
+    candidate: tuple[str, str, str, Path],
+) -> tuple[int, str]:
+    _algorithm, version, dataset_name, _checkpoint = candidate
+    return int(version[1:]), dataset_name
+
+
+def _version_label_sort_key(version: str) -> tuple[int, str]:
+    match = _DATASET_VERSION_PATTERN.match(version)
+    if match is None:
+        return -1, version
+    return int(match.group(1)[1:]), version
+
+
+def _dataset_descriptor(dataset_name: str, version: str) -> str:
+    descriptor = dataset_name[len(version):].lstrip("_")
+    descriptor = re.sub(r"[^A-Za-z0-9]+", "_", descriptor).strip("_")
+    return descriptor or "variant"
 
 
 def _dataset_tier(
@@ -414,7 +513,7 @@ def parse_args(
 ) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Build one maze and compare the latest trained agents "
+            "Build one maze and compare trained agents "
             "in parallel."
         )
     )
@@ -446,9 +545,25 @@ def parse_args(
         ),
     )
     parser.add_argument(
+        "--value",
+        action="store_true",
+        help=(
+            "Show a value or action-score overlay for each free cell; "
+            f"value mode uses at least {VALUE_FRAME_INTERVAL_MS} ms per frame."
+        ),
+    )
+    parser.add_argument(
         "--device",
         default="cpu",
         help="Torch device for inference (default: cpu).",
+    )
+    parser.add_argument(
+        "--algorithm",
+        default=None,
+        help=(
+            "Show every available version of one algorithm instead of the "
+            "latest version of each algorithm."
+        ),
     )
     parser.add_argument(
         "--seed",
@@ -488,10 +603,27 @@ def _default_positions(
 class InteractiveMazeApp:
     def __init__(self, args: argparse.Namespace) -> None:
         self.args = args
-        self.available_agents = {
-            option.algorithm: option
-            for option in discover_available_agents()
-        }
+        discovered_agents = discover_available_agents(
+            algorithm=args.algorithm,
+        )
+        if args.algorithm is None:
+            options_by_algorithm = {
+                option.algorithm: option
+                for option in discovered_agents
+            }
+            panel_specs = [
+                (algorithm, options_by_algorithm.get(algorithm))
+                for algorithm in TARGET_ALGORITHMS
+            ]
+        else:
+            panel_specs = [
+                (option.algorithm, option)
+                for option in discovered_agents
+            ]
+            if not panel_specs:
+                panel_specs = [(args.algorithm, None)]
+
+        self.available_agents = discovered_agents
         self.maze = np.zeros(
             (args.height, args.width),
             dtype=np.uint8,
@@ -513,10 +645,14 @@ class InteractiveMazeApp:
         self.recorded_failure_keys = self._load_recorded_failure_keys()
         self.current_run_record: dict | None = None
 
-        self.figure, axes = plt.subplots(
+        panel_rows = max(
             PANEL_ROWS,
+            (len(panel_specs) + 1 + PANEL_COLUMNS - 1) // PANEL_COLUMNS,
+        )
+        self.figure, axes = plt.subplots(
+            panel_rows,
             PANEL_COLUMNS,
-            figsize=(14, 9),
+            figsize=(14, 4.5 * panel_rows),
             squeeze=False,
         )
         self.figure.subplots_adjust(
@@ -539,12 +675,11 @@ class InteractiveMazeApp:
             self._source_title(),
         )
         self.panel_states: list[MazeRunState] = []
-        for (row, column), algorithm in zip(
-            AGENT_PANEL_POSITIONS,
-            TARGET_ALGORITHMS,
+        for (row, column), (algorithm, option) in zip(
+            _agent_panel_positions(len(panel_specs)),
+            panel_specs,
         ):
             axis = axes[row, column]
-            option = self.available_agents.get(algorithm)
             image = self._install_grid_axis(
                 axis,
                 self._blank_grid(),
@@ -573,7 +708,7 @@ class InteractiveMazeApp:
         )
         source_bbox = self.source_axis.get_position()
         agent_bbox = axes[0, 1].get_position()
-        edit_group_width = 0.28
+        edit_group_width = 0.36
         edit_group_height = 0.15
         edit_group_center_x = (source_bbox.x0 + source_bbox.x1) / 2
         edit_group_y = 0.79
@@ -605,6 +740,7 @@ class InteractiveMazeApp:
             radio_axis,
             ("Wall", "Start", "Goal"),
             active=0,
+            radio_props={"s": [100]},
         )
         for spine in radio_axis.spines.values():
             spine.set_visible(False)
@@ -656,6 +792,63 @@ class InteractiveMazeApp:
         self.random_val_button.on_clicked(
             lambda _event: self._load_random_task("val")
         )
+        transform_button_y = edit_group_y + 0.005
+        transform_button_width = 0.052
+        transform_button_gap = 0.006
+        rotate_button_axis = self.figure.add_axes(
+            [
+                random_button_x,
+                transform_button_y,
+                transform_button_width,
+                0.025,
+            ]
+        )
+        self.rotate_button = Button(
+            rotate_button_axis,
+            "Rotate",
+            color="#455a64",
+            hovercolor="#607d8b",
+        )
+        self.rotate_button.label.set_color("white")
+        self.rotate_button.label.set_fontsize(7)
+        self.rotate_button.on_clicked(self._rotate_task)
+        flip_button_axis = self.figure.add_axes(
+            [
+                random_button_x
+                + transform_button_width
+                + transform_button_gap,
+                transform_button_y,
+                transform_button_width,
+                0.025,
+            ]
+        )
+        self.flip_button = Button(
+            flip_button_axis,
+            "Flip",
+            color="#455a64",
+            hovercolor="#607d8b",
+        )
+        self.flip_button.label.set_color("white")
+        self.flip_button.label.set_fontsize(7)
+        self.flip_button.on_clicked(self._flip_task)
+        invert_button_axis = self.figure.add_axes(
+            [
+                random_button_x
+                + 2 * (transform_button_width + transform_button_gap),
+                transform_button_y,
+                transform_button_width,
+                0.025,
+            ]
+        )
+        self.invert_button = Button(
+            invert_button_axis,
+            "Invert",
+            color="#455a64",
+            hovercolor="#607d8b",
+        )
+        self.invert_button.label.set_color("white")
+        self.invert_button.label.set_fontsize(7)
+        self.invert_button.on_clicked(self._invert_task)
         button_height = 0.055
         button_y = edit_group_y + (edit_group_height - button_height) / 2
         button_gap = 0.015
@@ -691,6 +884,28 @@ class InteractiveMazeApp:
         self.load_row_button.on_clicked(
             self._load_recorded_task_from_input
         )
+        if getattr(args, "value", False):
+            animation_speed_axis = self.figure.add_axes(
+                [run_x + 0.22, row_y, 0.34, random_button_height]
+            )
+            animation_interval = min(
+                self._animation_interval(),
+                VALUE_MAX_FRAME_INTERVAL_MS,
+            )
+            self.animation_slider = Slider(
+                animation_speed_axis,
+                "Animation speed",
+                valmin=VALUE_FRAME_INTERVAL_MS,
+                valmax=VALUE_MAX_FRAME_INTERVAL_MS,
+                valinit=animation_interval,
+                valstep=FRAME_INTERVAL_STEP_MS,
+                valfmt="%0.0f ms",
+                color="#2e7d32",
+            )
+            self.animation_slider.ax.invert_xaxis()
+            self.animation_slider.on_changed(
+                self._on_animation_speed_changed
+            )
         run_axis = self.figure.add_axes(
             [run_x, button_y, run_width, button_height]
         )
@@ -874,9 +1089,92 @@ class InteractiveMazeApp:
             f"Build maze (0, 0) (optimal: {optimal_steps} steps)"
         )
 
+    def _configure_grid_axis(self, axis) -> None:
+        axis.set_xticks(np.arange(self.args.width))
+        axis.set_yticks(np.arange(self.args.height))
+        axis.set_xticklabels([])
+        axis.set_yticklabels([])
+        axis.set_xticks(
+            np.arange(-0.5, self.args.width, 1),
+            minor=True,
+        )
+        axis.set_yticks(
+            np.arange(-0.5, self.args.height, 1),
+            minor=True,
+        )
+        axis.grid(
+            which="minor",
+            color="#888888",
+            linewidth=0.8,
+        )
+        axis.tick_params(
+            which="both",
+            bottom=False,
+            left=False,
+        )
+        axis.set_xlim(-0.5, self.args.width - 0.5)
+        axis.set_ylim(self.args.height - 0.5, -0.5)
+
+    def _transform_task(self, transform: str) -> None:
+        old_shape = self.maze.shape
+        self._invalidate_runs()
+
+        if transform == "rotate":
+            old_width = old_shape[1]
+            self.maze = np.rot90(self.maze, k=1).copy()
+
+            def transform_position(position):
+                return old_width - 1 - position[1], position[0]
+
+            description = "Rotated task 90° counterclockwise."
+        elif transform == "flip":
+            old_width = old_shape[1]
+            self.maze = np.fliplr(self.maze).copy()
+
+            def transform_position(position):
+                return position[0], old_width - 1 - position[1]
+
+            description = "Flipped task horizontally."
+        elif transform == "invert":
+            self.start, self.goal = self.goal, self.start
+            description = "Swapped start and goal."
+        else:
+            raise ValueError(f"Unknown task transform: {transform}")
+
+        if transform != "invert":
+            self.start = transform_position(self.start)
+            self.goal = transform_position(self.goal)
+        self.args.height, self.args.width = self.maze.shape
+
+        self._configure_grid_axis(self.source_axis)
+        for state in self.panel_states:
+            state.image.set_data(self._blank_grid())
+            self._configure_grid_axis(state.axis)
+            self._render_panel(state)
+        self._render_source()
+
+        if self.maze.shape != old_shape:
+            self.agent_cache.clear()
+            self.preloaded_agents.clear()
+            for state in self.panel_states:
+                state.load_error = None
+            self._preload_agents()
+
+        self.status_text.set_text(description)
+        self.figure.canvas.draw_idle()
+
+    def _rotate_task(self, _event) -> None:
+        self._transform_task("rotate")
+
+    def _flip_task(self, _event) -> None:
+        self._transform_task("flip")
+
+    def _invert_task(self, _event) -> None:
+        self._transform_task("invert")
+
     def _preload_agents(self) -> None:
         self.status_text.set_text(
-            "Loading latest completed agents..."
+            "Loading selected completed agents..."
         )
         self.figure.canvas.draw_idle()
         self.qt_app.processEvents()
@@ -892,7 +1190,7 @@ class InteractiveMazeApp:
                 max_steps=self.args.max_steps,
             )
             try:
-                self.preloaded_agents[state.algorithm] = self._load_agent(
+                self.preloaded_agents[state.option.name] = self._load_agent(
                     state.option,
                     environment,
                 )
@@ -1006,7 +1304,7 @@ class InteractiveMazeApp:
             raise ValueError("Cannot record an unavailable agent.")
         return {
             "algorithm": option.algorithm,
-            "version": option.name.rsplit("_", 1)[-1],
+            "version": option.version,
             "checkpoint": str(option.checkpoint),
         }
 
@@ -1100,28 +1398,7 @@ class InteractiveMazeApp:
         title: str,
     ):
         image = axis.imshow(image_data, interpolation="none")
-        axis.set_xticks(np.arange(self.args.width))
-        axis.set_yticks(np.arange(self.args.height))
-        axis.set_xticklabels([])
-        axis.set_yticklabels([])
-        axis.set_xticks(
-            np.arange(-0.5, self.args.width, 1),
-            minor=True,
-        )
-        axis.set_yticks(
-            np.arange(-0.5, self.args.height, 1),
-            minor=True,
-        )
-        axis.grid(
-            which="minor",
-            color="#888888",
-            linewidth=0.8,
-        )
-        axis.tick_params(
-            which="both",
-            bottom=False,
-            left=False,
-        )
+        self._configure_grid_axis(axis)
         axis.set_title(title, fontsize=10)
         return image
 
@@ -1132,7 +1409,7 @@ class InteractiveMazeApp:
     ) -> str:
         if option is None:
             return f"{algorithm.upper()} · reserved\nTraining not complete"
-        generation = option.name.rsplit("_", 1)[-1]
+        generation = option.version
         return f"{algorithm.upper()} · {generation}\nReady"
 
     def _set_panel_title(
@@ -1147,7 +1424,7 @@ class InteractiveMazeApp:
                 fontsize=10,
             )
             return
-        generation = state.option.name.rsplit("_", 1)[-1]
+        generation = state.option.version
         title = f"{state.algorithm.upper()} · {generation}"
         if status is not None:
             title += f"\n{status}"
@@ -1180,6 +1457,9 @@ class InteractiveMazeApp:
         self._wall_drag_value = None
         self._last_wall_position = None
         self.figure.canvas.draw_idle()
+
+    def _switch_to_wall_mode(self) -> None:
+        self.mode_radio.set_active(0)
 
     def _load_recorded_task_from_input(self, _event) -> None:
         raw_row = self.row_textbox.text.strip()
@@ -1294,6 +1574,8 @@ class InteractiveMazeApp:
                 self.goal = position
 
         if changed:
+            if self.mode in {"Start", "Goal"}:
+                self._switch_to_wall_mode()
             self._invalidate_runs_for_edit()
             self._render_source()
             self.figure.canvas.draw_idle()
@@ -1371,20 +1653,154 @@ class InteractiveMazeApp:
         if state.message_annotation is not None:
             state.message_annotation.remove()
             state.message_annotation = None
+        value_annotations = getattr(state, "value_annotations", [])
+        for annotation in value_annotations:
+            annotation.remove()
+        if hasattr(state, "value_annotations"):
+            state.value_annotations.clear()
+
+    def _infer_current_action(
+        self,
+        state: MazeRunState,
+    ) -> tuple[int, np.ndarray]:
+        if state.current_observation is None or state.agent is None:
+            raise ValueError("Cannot infer without a current observation.")
+
+        observation_tensor = torch.as_tensor(
+            state.current_observation,
+            dtype=torch.float32,
+            device=state.agent.device,
+        ).unsqueeze(0)
+        with torch.inference_mode():
+            if state.algorithm == "dqn":
+                scores = state.agent.online_network(observation_tensor)
+            elif state.algorithm in {"grpo", "reinforce"}:
+                scores = state.agent.policy(observation_tensor)
+            elif state.algorithm in {"a2c", "ppo"}:
+                scores, _value = state.agent.network(observation_tensor)
+            else:
+                raise ValueError(
+                    f"Value visualization does not support {state.algorithm}."
+                )
+
+        action = int(scores.argmax(dim=1).item())
+        action_values = scores.squeeze(0).detach().cpu().numpy()
+        return action, action_values
+
+    def _render_current_value_grid(
+        self,
+        state: MazeRunState,
+    ) -> np.ndarray:
+        grid = self._render_grid(
+            state.layout,
+            state.start,
+            state.goal,
+            state.agent_position,
+        )
+        if state.current_action_values is None:
+            return grid
+
+        if state.value_position is None:
+            return grid
+        current_row, current_column = state.value_position
+        for action in range(len(state.current_action_values)):
+            delta_column, delta_row = ACTION_DELTAS[action]
+            row = current_row + delta_row
+            column = current_column + delta_column
+            if not (
+                0 <= row < state.layout.shape[0]
+                and 0 <= column < state.layout.shape[1]
+            ):
+                continue
+            if state.layout[row, column] == 1:
+                continue
+            grid[row, column] = VALUE_HIGHLIGHT
+        return grid
+
+    @staticmethod
+    def _action_ranks(action_values: np.ndarray) -> np.ndarray:
+        order = np.argsort(-action_values, kind="stable")
+        ranks = np.empty(len(action_values), dtype=int)
+        ranks[order] = np.arange(1, len(action_values) + 1)
+        return ranks
 
     def _render_panel(self, state: MazeRunState) -> None:
         self._clear_face_annotation(state)
         if state.layout is None or state.start is None or state.goal is None:
             state.image.set_data(self._blank_grid())
+            state.axis.set_xlabel("")
             return
-        state.image.set_data(
-            self._render_grid(
+        value_mode = (
+            getattr(self.args, "value", False)
+            and state.current_action_values is not None
+            and state.value_position is not None
+        )
+        if value_mode:
+            grid = self._render_current_value_grid(state)
+            action_values = state.current_action_values
+            current_row, current_column = state.value_position
+            best_action = int(action_values.argmax())
+            action_ranks = self._action_ranks(action_values)
+            delta_column, delta_row = ACTION_DELTAS[best_action]
+            state.value_annotations.append(
+                state.axis.annotate(
+                    "",
+                    xy=(
+                        current_column + 0.36 * delta_column,
+                        current_row + 0.36 * delta_row,
+                    ),
+                    xytext=(
+                        current_column + 0.08 * delta_column,
+                        current_row + 0.08 * delta_row,
+                    ),
+                    arrowprops={
+                        "arrowstyle": "-|>",
+                        "color": "#d62728",
+                        "linewidth": 2.2,
+                        "mutation_scale": 9,
+                        "shrinkA": 0,
+                        "shrinkB": 0,
+                    },
+                    zorder=5,
+                )
+            )
+            for action in range(len(action_values)):
+                delta_column, delta_row = ACTION_DELTAS[action]
+                row = current_row + delta_row
+                column = current_column + delta_column
+                if not (
+                    0 <= row < state.layout.shape[0]
+                    and 0 <= column < state.layout.shape[1]
+                ):
+                    continue
+                if state.layout[row, column] == 1:
+                    continue
+                state.value_annotations.append(
+                    state.axis.text(
+                        column,
+                        row,
+                        str(int(action_ranks[action])),
+                        ha="center",
+                        va="center",
+                        color="black",
+                        fontsize=8,
+                        fontweight="bold",
+                        zorder=6,
+                    )
+                )
+            state.axis.set_xlabel(
+                f"Best direction: {ACTION_LABELS[best_action]} (rank 1)",
+                fontsize=8,
+            )
+        else:
+            grid = self._render_grid(
                 state.layout,
                 state.start,
                 state.goal,
                 state.agent_position,
             )
-        )
+            state.axis.set_xlabel("")
+        state.image.set_data(grid)
         if state.outcome_face is not None and state.agent_position is not None:
             row, column = state.agent_position
             state.face_annotation = state.axis.text(
@@ -1411,6 +1827,8 @@ class InteractiveMazeApp:
         state.goal = None
         state.agent_position = None
         state.current_observation = None
+        state.current_action_values = None
+        state.value_position = None
         state.rollout_positions.clear()
         state.rollout_actions.clear()
         state.rollout_info.clear()
@@ -1509,7 +1927,7 @@ class InteractiveMazeApp:
                     stage="load",
                 )
                 continue
-            state.agent = self.preloaded_agents.get(state.algorithm)
+            state.agent = self.preloaded_agents.get(state.option.name)
             if state.agent is None:
                 state.load_error = "Agent was not preloaded."
                 self._show_load_error(state)
@@ -1544,7 +1962,7 @@ class InteractiveMazeApp:
         self.inference_timer = self.qt_core.QTimer(
             self.qt_timer_parent
         )
-        self.inference_timer.setInterval(self.args.interval)
+        self.inference_timer.setInterval(self._animation_interval())
         self.inference_timer.timeout.connect(
             self._advance_inference
         )
@@ -1567,16 +1985,43 @@ class InteractiveMazeApp:
             self.status_text.set_text("")
         self.figure.canvas.draw_idle()
 
+    def _minimum_animation_interval(self) -> int:
+        return VALUE_FRAME_INTERVAL_MS
+
+    def _animation_interval(self) -> int:
+        interval = self.args.interval
+        slider = getattr(self, "animation_slider", None)
+        if getattr(self.args, "value", False) and slider is not None:
+            interval = int(round(slider.val))
+        if getattr(self.args, "value", False):
+            return max(interval, VALUE_FRAME_INTERVAL_MS)
+        return interval
+
+    def _on_animation_speed_changed(self, value: float) -> None:
+        interval = max(
+            int(round(value)),
+            self._minimum_animation_interval(),
+        )
+        if self.inference_timer is not None:
+            self.inference_timer.setInterval(interval)
+        self.figure.canvas.draw_idle()
+
     def _advance_panel(self, state: MazeRunState) -> None:
         if state.environment is None or state.agent is None:
             return
         try:
-            action = choose_greedy_action(
-                state.option.algorithm,
-                state.agent,
-                state.environment,
-                state.current_observation,
-            )
+            if getattr(self.args, "value", False):
+                action, action_values = self._infer_current_action(state)
+                state.current_action_values = action_values
+                state.value_position = state.agent_position
+                self._render_panel(state)
+            else:
+                action = choose_greedy_action(
+                    state.option.algorithm,
+                    state.agent,
+                    state.environment,
+                    state.current_observation,
+                )
             (
                 state.current_observation,
                 reward,
@@ -1589,6 +2034,8 @@ class InteractiveMazeApp:
             return
 
         state.agent_position = state.environment.agent_position
+        state.current_action_values = None
+        state.value_position = None
         state.rollout_actions.append(int(action))
         state.rollout_positions.append(state.environment.agent_position)
         state.rollout_info.append(
@@ -1614,10 +2061,13 @@ class InteractiveMazeApp:
             self._finish_panel(state, "loop")
             return
 
-        self._render_panel(state)
+        if not getattr(self.args, "value", False):
+            self._render_panel(state)
 
     def _finish_panel(self, state: MazeRunState, result: str) -> None:
         state.current_observation = None
+        state.current_action_values = None
+        state.value_position = None
         state.outcome_face = "☺" if result == "success" else "☹"
         if state.rollout_info:
             state.rollout_info[-1]["failure_reason"] = (

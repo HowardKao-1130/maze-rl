@@ -14,19 +14,35 @@ configurable:
 python scripts/interactive_maze.py
 ```
 
-On startup, each algorithm uses its latest completed version. `v1` means the
-low tier: the smaller ordinary dataset (currently 2,000 training layouts).
-`v2` means the medium tier: the larger ordinary dataset (currently 5,000
-training layouts). `v3` means the high tier: the stratified/deduplicated
-dataset. If an algorithm has no completed
-checkpoint, its panel remains reserved and says `Training not complete`. Build
-the source layout by choosing Wall, Start, or Goal mode. In Wall mode, click a
-cell to toggle it; drag from an empty cell to paint walls or from a wall cell to
-erase them. The temporary Fill walls button fills every editable cell at once.
+On startup, each algorithm uses its latest completed dataset version. Dataset
+directories beginning with `v<version>` are supported, including versions
+beyond `v3`. To inspect every completed version of one algorithm, pass its
+name:
+
+```bash
+python scripts/interactive_maze.py --algorithm ppo
+```
+
+Use the Rotate, Flip, and Invert controls to transform the complete task,
+including walls, start, and goal. Invert swaps the start and goal positions.
+Add `--value` to annotate the current action cells
+with the same yellow highlight and ranks from 1 (highest estimate) to 4
+(lowest). The best-action arrow is red. The heatmap is generated from the
+latest current-state inference and updates as the agent moves. In value mode,
+use the Animation speed slider to adjust playback from 400 to 1200 ms per
+frame.
+
+When multiple checkpoints exist for the same version, their dataset suffixes
+are included in the panel labels, such as `v4_handcrafted_augmented` and
+`v4_handcrafted_mixed_es`. If an algorithm has no completed checkpoint, its
+panel remains reserved and says `Training not complete`. Build the source layout
+by choosing Wall, Start, or Goal mode. In Wall mode, click a cell to toggle it;
+drag from an empty cell to paint walls or from a wall cell to erase them. The
+temporary Fill walls button fills every editable cell at once.
 Start and Goal cells are never overwritten. The source title shows the current
 optimal path length. Press Run inference to copy the layout into
-the five agent panels and run each agent independently. Each panel displays its
-own rollout and happy/sad result face. For a checkpoint trained on another grid
+the agent panels and run each agent independently. Each panel displays its own
+rollout and happy/sad result face. For a checkpoint trained on another grid
 size, pass `--height N --width M`; all available checkpoints must match those
 dimensions. Each inference run is appended to
 `runs/interactive_maze/failure_runs.jsonl`, including the maze snapshot and

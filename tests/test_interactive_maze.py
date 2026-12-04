@@ -8,6 +8,7 @@ from matplotlib.backend_bases import ResizeEvent
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+import torch
 
 from maze_rl.envs.maze_env import MazeEnv
 from scripts.interactive_maze import (
@@ -16,6 +17,7 @@ from scripts.interactive_maze import (
     InteractiveMazeApp,
     TaskRowTextBox,
     TARGET_ALGORITHMS,
+    VALUE_FRAME_INTERVAL_MS,
     discover_available_agents,
     load_recorded_task,
     load_random_v3_task,
@@ -41,6 +43,158 @@ def test_interactive_cli_accepts_custom_dimensions():
     )
 
     assert (args.height, args.width) == (7, 13)
+
+
+def test_interactive_cli_accepts_algorithm_filter():
+    args = parse_args(["--algorithm", "ppo"])
+
+    assert args.algorithm == "ppo"
+
+
+def test_interactive_cli_accepts_value_visualization():
+    args = parse_args(["--value"])
+
+    assert args.value
+
+
+def test_value_visualization_uses_a_slower_animation_interval():
+    app = object.__new__(InteractiveMazeApp)
+    app.args = SimpleNamespace(interval=250, value=True)
+
+    assert app._animation_interval() == 400
+    assert app._animation_interval() == VALUE_FRAME_INTERVAL_MS
+
+
+def test_animation_speed_slider_updates_running_timer():
+    class FakeTimer:
+        def __init__(self):
+            self.interval = None
+
+        def setInterval(self, interval):
+            self.interval = interval
+
+    app = object.__new__(InteractiveMazeApp)
+    app.args = SimpleNamespace(interval=250, value=True)
+    app.inference_timer = FakeTimer()
+    app.figure = SimpleNamespace(
+        canvas=SimpleNamespace(draw_idle=lambda: None)
+    )
+
+    app._on_animation_speed_changed(400)
+
+    assert app.inference_timer.interval == VALUE_FRAME_INTERVAL_MS
+
+
+def test_animation_interval_uses_slider_value():
+    app = object.__new__(InteractiveMazeApp)
+    app.args = SimpleNamespace(interval=250, value=True)
+    app.animation_slider = SimpleNamespace(val=500)
+
+    assert app._animation_interval() == 500
+
+
+@pytest.mark.parametrize(
+    ("transform", "expected_layout", "expected_start", "expected_goal"),
+    (
+        (
+            "rotate",
+            np.asarray([[0, 1], [1, 0], [0, 0]], dtype=np.uint8),
+            (2, 0),
+            (1, 1),
+        ),
+        (
+            "flip",
+            np.asarray([[0, 1, 0], [1, 0, 0]], dtype=np.uint8),
+            (0, 2),
+            (1, 1),
+        ),
+        (
+            "invert",
+            np.asarray([[0, 1, 0], [0, 0, 1]], dtype=np.uint8),
+            (1, 1),
+            (0, 0),
+        ),
+    ),
+)
+def test_task_transforms_update_layout_and_positions(
+    transform,
+    expected_layout,
+    expected_start,
+    expected_goal,
+):
+    app = object.__new__(InteractiveMazeApp)
+    app.args = SimpleNamespace(height=2, width=3)
+    app.maze = np.asarray([[0, 1, 0], [0, 0, 1]], dtype=np.uint8)
+    app.start = (0, 0)
+    app.goal = (1, 1)
+    app.panel_states = []
+    app.source_axis = object()
+    app.agent_cache = {}
+    app.preloaded_agents = {}
+    app._invalidate_runs = lambda: None
+    app._configure_grid_axis = lambda _axis: None
+    app._render_source = lambda: None
+    app._preload_agents = lambda: None
+    app.status_text = SimpleNamespace(set_text=lambda _text: None)
+    app.figure = SimpleNamespace(
+        canvas=SimpleNamespace(draw_idle=lambda: None)
+    )
+
+    app._transform_task(transform)
+
+    assert np.array_equal(app.maze, expected_layout)
+    assert app.start == expected_start
+    assert app.goal == expected_goal
+    assert (app.args.height, app.args.width) == app.maze.shape
+
+
+def test_current_inference_returns_action_values():
+    app = object.__new__(InteractiveMazeApp)
+
+    def fake_q_values(observations):
+        scores = torch.zeros((observations.shape[0], 4))
+        scores[:, 2] = 1.0
+        scores[:, 3] = 2.0
+        return scores
+
+    state = SimpleNamespace(
+        current_observation=np.zeros((3, 2, 2), dtype=np.float32),
+        agent=SimpleNamespace(
+            device=torch.device("cpu"),
+            online_network=fake_q_values,
+        ),
+        algorithm="dqn",
+    )
+
+    action, values = app._infer_current_action(state)
+
+    assert action == 3
+    assert np.array_equal(values, np.asarray([0.0, 0.0, 1.0, 2.0]))
+
+
+def test_value_grid_uses_same_yellow_for_each_valid_action_cell():
+    app = object.__new__(InteractiveMazeApp)
+    state = SimpleNamespace(
+        layout=np.zeros((3, 3), dtype=np.uint8),
+        start=(0, 0),
+        goal=(2, 2),
+        agent_position=(1, 1),
+        current_action_values=np.asarray([0.0, 1.0, 2.0, 3.0]),
+        value_position=(1, 1),
+    )
+
+    grid = app._render_current_value_grid(state)
+
+    assert np.allclose(grid[0, 1], (1.0, 1.0, 0.0))
+    assert np.allclose(grid[1, 2], (1.0, 1.0, 0.0))
+
+
+def test_action_ranks_order_highest_value_first():
+    app = object.__new__(InteractiveMazeApp)
+
+    ranks = app._action_ranks(np.asarray([0.0, 1.0, 2.0, 3.0]))
+
+    assert np.array_equal(ranks, np.asarray([4, 3, 2, 1]))
 
 
 def test_interactive_cli_rejects_non_positive_dimensions():
@@ -105,6 +259,39 @@ def test_discover_available_agents_prefers_latest_completed_generation(
     agents = discover_available_agents(tmp_path)
 
     assert [agent.name for agent in agents] == ["dqn_v3"]
+
+
+def test_discover_available_agents_lists_all_versions_for_algorithm(
+    tmp_path,
+):
+    for dataset_name in (
+        "v1_dataset_2000x200x200_t5_seed42",
+        "v4_handcrafted_augmented",
+        "v4_handcrafted_mixed_es",
+        "v10_future_dataset",
+    ):
+        training_root = (
+            tmp_path
+            / "runs"
+            / "dnn"
+            / dataset_name
+            / "training"
+            / "ppo"
+        )
+        training_root.mkdir(parents=True)
+        (training_root / "best_checkpoint.pt").touch()
+        (training_root / "training_summary.json").write_text(
+            json.dumps({"status": "early_stopped"})
+        )
+
+    agents = discover_available_agents(tmp_path, algorithm="ppo")
+
+    assert [agent.name for agent in agents] == [
+        "ppo_v1",
+        "ppo_v4_handcrafted_augmented",
+        "ppo_v4_handcrafted_mixed_es",
+        "ppo_v10",
+    ]
 
 
 def test_load_random_v3_task_uses_requested_split(tmp_path):
@@ -288,6 +475,46 @@ def test_wall_drag_never_overwrites_start_or_goal():
 
     assert app.maze[app.start] == 0
     assert app.maze[app.goal] == 0
+
+
+@pytest.mark.parametrize(
+    ("mode", "position", "attribute"),
+    (
+        ("Start", (0, 1), "start"),
+        ("Goal", (2, 2), "goal"),
+    ),
+)
+def test_repositioning_start_or_goal_switches_back_to_wall_mode(
+    mode,
+    position,
+    attribute,
+):
+    app = object.__new__(InteractiveMazeApp)
+    app.args = SimpleNamespace(height=3, width=3)
+    app.maze = np.zeros((3, 3), dtype=np.uint8)
+    app.start = (0, 0)
+    app.goal = (2, 1)
+    app.mode = mode
+    app.source_axis = object()
+    app.mode_radio = SimpleNamespace(
+        set_active=lambda index: setattr(app, "mode", "Wall")
+    )
+    app.figure = SimpleNamespace(
+        canvas=SimpleNamespace(draw_idle=lambda: None)
+    )
+    app._invalidate_runs_for_edit = lambda: None
+    app._render_source = lambda: None
+
+    event = SimpleNamespace(
+        button=1,
+        inaxes=app.source_axis,
+        xdata=position[1],
+        ydata=position[0],
+    )
+    app._on_grid_click(event)
+
+    assert getattr(app, attribute) == position
+    assert app.mode == "Wall"
 
 
 def test_fill_walls_preserves_start_and_goal():
