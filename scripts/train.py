@@ -966,10 +966,10 @@ def parse_args():
     parser.add_argument(
         "--train-greedy",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=False,
         help=(
             "Record greedy evaluation on the training tasks during "
-            "periodic validation. Defaults to enabled."
+            "periodic validation. Defaults to disabled."
         ),
     )
     parser.add_argument(
@@ -2336,7 +2336,7 @@ def training_state_metadata(
             if getattr(args, "natural_validation_dataset", None) is None
             else str(args.natural_validation_dataset)
         ),
-        "train_greedy": getattr(args, "train_greedy", True),
+        "train_greedy": getattr(args, "train_greedy", False),
         "validation_episodes": args.validation_episodes,
         "validation_all_tasks": args.validation_all_tasks,
         "early_stopping_patience": (
@@ -2373,7 +2373,7 @@ def validate_training_state_metadata(
     )
     metadata.setdefault(
         "train_greedy",
-        True,
+        False,
     )
     allowed_mismatches = allowed_mismatches or set()
 
@@ -2646,7 +2646,7 @@ def apply_retroactive_resume_metadata(
     args.train_greedy = bool(
         metadata.get(
             "train_greedy",
-            True,
+            False,
         )
     )
     args.validation_episodes = int(
@@ -2715,7 +2715,7 @@ def apply_resume_training_state_defaults(
         "train_greedy": bool(
             metadata.get(
                 "train_greedy",
-                True,
+                False,
             )
         ),
         "validation_episodes": int(

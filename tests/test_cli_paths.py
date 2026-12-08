@@ -1132,9 +1132,25 @@ def test_training_matches_tuning_early_stopping_defaults(monkeypatch):
     args = parse_train_args()
 
     assert args.validation_all_tasks is True
-    assert args.train_greedy is True
+    assert args.train_greedy is False
     assert args.early_stopping_patience == 35
     assert args.early_stopping_min_delta == 0.0
+
+
+def test_training_accepts_train_greedy_opt_in(monkeypatch):
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "train.py",
+            "--algo",
+            "dqn",
+            "--train-greedy",
+        ],
+    )
+
+    args = parse_train_args()
+
+    assert args.train_greedy is True
 
 
 def test_training_accepts_no_natural_validation_dataset(monkeypatch):
