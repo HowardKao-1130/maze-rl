@@ -319,7 +319,7 @@ def _write_release_readme(
             "",
             "```bash",
             "python scripts/train_dnn.py \\",
-            "  --algorithm <algorithm> \\",
+            "  --algo <algorithm> \\",
             "  --dataset /path/to/maze-rl-artifacts-<version>/datasets/<dataset> \\",
             "  --init-checkpoint /path/to/maze-rl-artifacts-<version>/models/"
             "<dataset>/<algorithm>/best_checkpoint.pt",

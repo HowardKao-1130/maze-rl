@@ -46,7 +46,7 @@ def test_interactive_cli_accepts_custom_dimensions():
 
 
 def test_interactive_cli_accepts_algorithm_filter():
-    args = parse_args(["--algorithm", "ppo"])
+    args = parse_args(["--algo", "ppo"])
 
     assert args.algorithm == "ppo"
 

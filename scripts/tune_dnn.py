@@ -406,7 +406,8 @@ def parse_args(
     )
 
     parser.add_argument(
-        "--algorithm",
+        "--algo",
+        dest="algorithm",
         required=True,
         choices=sorted(NEURAL_ALGORITHMS),
     )
@@ -1662,7 +1663,7 @@ def build_training_command(
     command = [
         sys.executable,
         str(TRAIN_SCRIPT),
-        "--algorithm",
+        "--algo",
         args.algorithm,
         "--dataset",
         str(train_dataset),
@@ -1941,7 +1942,7 @@ def build_evaluation_command(
     command = [
         sys.executable,
         str(EVALUATE_SCRIPT),
-        "--algorithm",
+        "--algo",
         args.algorithm,
         "--checkpoint",
         str(checkpoint_path),

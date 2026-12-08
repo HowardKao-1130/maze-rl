@@ -38,7 +38,8 @@ def parse_args() -> argparse.Namespace:
     )
 
     parser.add_argument(
-        "--algorithm",
+        "--algo",
+        dest="algorithm",
         required=True,
     )
     parser.add_argument(
@@ -56,7 +57,7 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=None,
         help=(
-            "Explicit MP4 path. Overrides --algorithm, "
+            "Explicit MP4 path. Overrides --algo, "
             "--task-index, and --runs-dir."
         ),
     )

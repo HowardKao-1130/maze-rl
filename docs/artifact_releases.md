@@ -75,7 +75,7 @@ scripts, and pass the extracted dataset and checkpoint paths:
 
 ```bash
 python scripts/train_dnn.py \
-  --algorithm ppo \
+  --algo ppo \
   --dataset /path/to/maze-rl-artifacts-v3/datasets/<dataset> \
   --init-checkpoint /path/to/maze-rl-artifacts-v3/models/<dataset>/ppo/best_checkpoint.pt
 ```

@@ -34,6 +34,8 @@ VALIDATION_SPLIT_LABELS = {
     "natural_validation": "val-natural",
     "stratified_validation": "val-stratified",
     "train_greedy": "train-greedy",
+    "initial_train": "init-train",
+    "initial_validation": "init-val",
 }
 
 

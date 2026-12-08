@@ -263,7 +263,8 @@ def parse_args():
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
-        "--algorithm",
+        "--algo",
+        dest="algorithm",
         required=True,
     )
 
@@ -285,7 +286,7 @@ def parse_args():
         action="store_true",
         help=(
             "Use tuning_results.csv to evaluate the best recorded "
-            "trial checkpoint for --algorithm."
+            "trial checkpoint for --algo."
         ),
     )
 

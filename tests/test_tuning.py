@@ -282,7 +282,7 @@ def test_parse_args_has_no_default_read_or_save_dirs(monkeypatch):
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
         ],
     )
@@ -320,7 +320,7 @@ def test_parse_args_accepts_validation_sampling_opt_out(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--no-validation-all-tasks",
         ],
@@ -338,7 +338,7 @@ def test_parse_args_accepts_auxiliary_validation_opt_outs(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--no-train-greedy",
             "--disable-same-layout",
@@ -529,7 +529,7 @@ def test_parse_args_accepts_optuna_sampler(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--sampler",
             "optuna",
@@ -548,7 +548,7 @@ def test_parse_args_accepts_optuna_shortcut(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--optuna",
         ],
@@ -566,7 +566,7 @@ def test_parse_args_accepts_tensorboard_opt_in(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--tensorboard",
         ],
@@ -585,7 +585,7 @@ def test_parse_args_accepts_tensorboard_opt_out(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--no-tensorboard",
         ],
@@ -604,7 +604,7 @@ def test_parse_args_rejects_removed_validation_interval_flag(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--validation-interval",
             "5",
@@ -767,7 +767,7 @@ def test_parse_args_accepts_resume(monkeypatch):
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--resume",
         ],
@@ -818,7 +818,7 @@ def test_parse_args_rejects_removed_resume_training_state_flag(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--resume-training-state",
         ],
@@ -833,7 +833,7 @@ def test_parse_args_accepts_trials_alias(monkeypatch):
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--trials",
             "7",
@@ -897,7 +897,7 @@ def test_resume_uses_stored_tuning_arguments(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--resume",
             "--dry-run",
@@ -917,7 +917,7 @@ def test_resume_uses_stored_tuning_arguments(
     assert "Loaded tuning arguments from" in output
     assert "Hyperparameter combination 1/1" in output
     assert "Hyperparameter combination 2/" not in output
-    assert "--algorithm ppo" in output
+    assert "--algo ppo" in output
     assert "--rollouts-per-task 3" in output
     assert "--rollouts-per-task 99" not in output
     assert f"--dataset {tmp_path / 'old_train.npz'}" in output
@@ -977,7 +977,7 @@ def test_resume_allows_hyperparameter_combination_override(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--resume",
             "--dry-run",
@@ -1062,7 +1062,7 @@ def test_other_algorithm_history_does_not_block_new_sweep(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "dqn",
             "--sampler",
             "random",
@@ -1082,8 +1082,8 @@ def test_other_algorithm_history_does_not_block_new_sweep(
 
     assert "Loaded tuning arguments from" not in output
     assert "Hyperparameter combination 1/1" in output
-    assert "--algorithm dqn" in output
-    assert "--algorithm reinforce" not in output
+    assert "--algo dqn" in output
+    assert "--algo reinforce" not in output
 
 
 def test_other_algorithm_legacy_config_does_not_block_new_sweep(
@@ -1138,7 +1138,7 @@ def test_other_algorithm_legacy_config_does_not_block_new_sweep(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "dqn",
             "--sampler",
             "random",
@@ -1157,7 +1157,7 @@ def test_other_algorithm_legacy_config_does_not_block_new_sweep(
     output = capsys.readouterr().out
 
     assert "Loaded tuning arguments from" not in output
-    assert "--algorithm dqn" in output
+    assert "--algo dqn" in output
 
 
 def test_optuna_sampler_dry_run_uses_optional_study(
@@ -1280,7 +1280,7 @@ def test_optuna_sampler_dry_run_uses_optional_study(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--sampler",
             "optuna",
@@ -1330,7 +1330,7 @@ def test_resume_rejects_history_without_tuning_config(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--resume",
             "--dry-run",
@@ -1448,7 +1448,7 @@ def test_resume_keeps_completed_result_on_sample_mismatch(
         "sys.argv",
         [
             "tune_dnn.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--resume",
             "--dry-run",

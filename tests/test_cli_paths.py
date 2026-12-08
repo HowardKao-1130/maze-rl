@@ -40,6 +40,7 @@ from scripts.open_tensorboard import (
 )
 from scripts.train import (
     HierarchicalTaskSampler,
+    agent_initialization_state_dict,
     agent_training_state_dict,
     apply_default_best_config,
     append_validation_csv,
@@ -53,8 +54,11 @@ from scripts.train import (
     effective_early_stopping_patience,
     format_task_selection_pass_task_progress_message,
     format_training_epoch_progress_message,
+    format_initialization_progress_message,
     format_validation_progress_message,
+    initialization_metric_splits,
     load_best_config_overrides,
+    load_agent_initialization_state,
     load_initial_checkpoint_best_config_overrides,
     load_agent_training_state,
     load_initial_checkpoint_into_agent,
@@ -223,7 +227,7 @@ def test_evaluate_rollout_animation_defaults(monkeypatch):
         "sys.argv",
         [
             "evaluate.py",
-            "--algorithm",
+            "--algo",
             "q_learning",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/validation.npz",
@@ -257,7 +261,7 @@ def test_evaluate_rollout_animation_cli_overrides(monkeypatch, tmp_path):
         "sys.argv",
         [
             "evaluate.py",
-            "--algorithm",
+            "--algo",
             "dqn",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/same_layout_new_goals.npz",
@@ -284,7 +288,7 @@ def test_evaluate_visual_outputs_can_be_enabled(monkeypatch):
         "sys.argv",
         [
             "evaluate.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/validation.npz",
@@ -306,7 +310,7 @@ def test_evaluate_accepts_legacy_sampling_flags(monkeypatch):
         "sys.argv",
         [
             "evaluate.py",
-            "--algorithm",
+            "--algo",
             "a2c",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/test.npz",
@@ -329,7 +333,7 @@ def test_evaluate_accepts_legacy_all_tasks_flag(monkeypatch):
         "sys.argv",
         [
             "evaluate.py",
-            "--algorithm",
+            "--algo",
             "a2c",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/test.npz",
@@ -351,7 +355,7 @@ def test_evaluate_rejects_all_tasks_with_fixed_index(
         "sys.argv",
         [
             "evaluate.py",
-            "--algorithm",
+            "--algo",
             "a2c",
             "--all-tasks",
             "--fixed-index",
@@ -405,7 +409,7 @@ def test_evaluate_rejects_nonpositive_episodes(monkeypatch):
         "sys.argv",
         [
             "evaluate.py",
-            "--algorithm",
+            "--algo",
             "a2c",
             "--episodes",
             "0",
@@ -471,7 +475,7 @@ def test_evaluate_best_trial_uses_tuning_results_csv(
         "sys.argv",
         [
             "evaluate.py",
-            "--algorithm",
+            "--algo",
             "a2c",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/test.npz",
@@ -497,7 +501,7 @@ def test_evaluate_best_trial_rejects_explicit_checkpoint(
         "sys.argv",
         [
             "evaluate.py",
-            "--algorithm",
+            "--algo",
             "a2c",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/test.npz",
@@ -633,7 +637,7 @@ def test_training_progress_messages_enabled_by_default(monkeypatch):
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "dqn",
         ],
     )
@@ -648,7 +652,7 @@ def test_training_uses_baseline_network_by_default(monkeypatch):
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
         ],
     )
@@ -664,7 +668,7 @@ def test_raw_neural_training_keeps_constructor_defaults(monkeypatch):
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
         ],
     )
@@ -695,7 +699,7 @@ def test_tabular_training_does_not_use_best_config_by_default(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "q_learning",
         ],
     )
@@ -714,7 +718,7 @@ def test_parse_train_args_accepts_initial_checkpoint(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--dataset",
             str(tmp_path / "v4.npz"),
@@ -878,7 +882,7 @@ def test_initial_checkpoint_loads_weights_and_syncs_dqn_target(
         )
 
 
-def test_initial_checkpoint_inherits_entropy_coefficient(
+def test_initial_checkpoint_refreshes_entropy_coefficient(
     tmp_path,
 ):
     source = torch.nn.Linear(3, 2)
@@ -909,42 +913,7 @@ def test_initial_checkpoint_inherits_entropy_coefficient(
         checkpoint_path,
     )
 
-    assert agent.entropy_coefficient == 0.004
-
-
-def test_initial_checkpoint_entropy_cli_override_is_preserved(
-    tmp_path,
-):
-    source = torch.nn.Linear(3, 2)
-    target = torch.nn.Linear(3, 2)
-    checkpoint_path = tmp_path / "checkpoint.pt"
-    torch.save(
-        {
-            "algorithm": "a2c",
-            "model_state_dict": source.state_dict(),
-            "entropy_coefficient": 0.004,
-        },
-        checkpoint_path,
-    )
-
-    checkpoint = load_neural_checkpoint_payload(
-        checkpoint_path,
-        torch.device("cpu"),
-    )
-    agent = SimpleNamespace(
-        network=target,
-        entropy_coefficient=0.01,
-    )
-
-    load_initial_checkpoint_into_agent(
-        "a2c",
-        agent,
-        checkpoint,
-        checkpoint_path,
-        inherit_entropy_coefficient=False,
-    )
-
-    assert agent.entropy_coefficient == 0.01
+    assert agent.entropy_coefficient == 0.18
 
 
 def test_best_checkpoint_saves_dynamic_entropy_coefficient(
@@ -1044,7 +1013,7 @@ def test_training_accepts_residual_network_configuration(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--network-architecture",
             "residual",
@@ -1064,7 +1033,7 @@ def test_training_plots_disabled_by_default(monkeypatch):
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "dqn",
         ],
     )
@@ -1079,7 +1048,7 @@ def test_training_accepts_plot_opt_in(monkeypatch):
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "dqn",
             "--plot",
         ],
@@ -1095,7 +1064,7 @@ def test_training_accepts_no_plot(monkeypatch):
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "dqn",
             "--no-plot",
         ],
@@ -1111,7 +1080,7 @@ def test_training_tensorboard_disabled_by_default(monkeypatch):
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "dqn",
         ],
     )
@@ -1126,7 +1095,7 @@ def test_training_matches_tuning_early_stopping_defaults(monkeypatch):
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "dqn",
         ],
     )
@@ -1144,7 +1113,7 @@ def test_training_accepts_no_natural_validation_dataset(monkeypatch):
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--no-natural-validation-dataset",
         ],
@@ -1161,7 +1130,7 @@ def test_training_accepts_no_progress(monkeypatch):
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "dqn",
             "--no-progress",
         ],
@@ -1179,7 +1148,7 @@ def test_training_resume_restores_training_state(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "dqn",
             "--resume",
         ],
@@ -1197,7 +1166,7 @@ def test_training_rejects_removed_resume_training_state_flag(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "dqn",
             "--resume-training-state",
         ],
@@ -1214,7 +1183,7 @@ def test_training_rejects_removed_validation_interval_flag(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "dqn",
             "--validation-interval",
             "5",
@@ -1317,7 +1286,7 @@ def test_incomplete_training_prompts_for_resume(
     assert action == "resume"
 
 
-def test_complete_training_prompts_for_reuse_or_override(
+def test_complete_training_prompts_for_resume_or_override(
     tmp_path,
 ):
     summary_path = tmp_path / "training_summary.json"
@@ -1332,10 +1301,10 @@ def test_complete_training_prompts_for_reuse_or_override(
         training_summary_path=summary_path,
         training_state_path=state_path,
         interactive=True,
-        input_fn=lambda _prompt: "reuse",
+        input_fn=lambda _prompt: "resume",
     )
 
-    assert action == "reuse"
+    assert action == "resume"
 
 
 def test_resume_training_state_defaults_to_stored_metadata(
@@ -1346,7 +1315,7 @@ def test_resume_training_state_defaults_to_stored_metadata(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--resume",
             "--rollouts-per-task",
@@ -1408,7 +1377,7 @@ def test_training_accepts_retroactive_early_stop(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--resume",
             "--retroactive-early-stop",
@@ -1430,7 +1399,7 @@ def test_validation_progress_formats_best_in_parentheses():
             success_rate=0.625,
             best_score=0.439,
         )
-        == "                       val          eff=0.419 "
+        == "                        val          eff=0.419 "
         "succ=0.625 (best=0.439)"
     )
 
@@ -1447,7 +1416,7 @@ def test_validation_progress_formats_early_stopping_status():
             early_stopping_counter=2,
             early_stopping_patience=3,
         )
-        == "                       val          eff=0.419 "
+        == "                        val          eff=0.419 "
         "succ=0.625 es=2/3 (best=0.439)"
     )
 
@@ -1484,6 +1453,19 @@ def test_validation_progress_formats_train_greedy_label():
     )
 
 
+def test_initialization_progress_formats_validation_label():
+    assert (
+        format_initialization_progress_message(
+            "initial_validation",
+            {
+                "mean_path_efficiency": 0.001,
+                "success_rate": 0.001,
+            },
+        )
+        == "init                  | val          eff=0.001 succ=0.001"
+    )
+
+
 def test_validation_progress_formats_natural_validation_label():
     assert (
         format_validation_progress_message(
@@ -1510,6 +1492,19 @@ def test_task_selection_pass_progress_formats_task_counter():
     )
 
 
+def test_task_selection_pass_progress_aligns_short_budgets():
+    message = format_task_selection_pass_task_progress_message(
+        dataset_epoch=1,
+        task_selection_pass_budget=63,
+        completed_tasks=7,
+        total_tasks=35,
+    )
+
+    assert message == (
+        "pass  1/63 [1.6%]     | task 7/35 [20.0%]"
+    )
+
+
 def test_training_epoch_progress_includes_success_and_efficiency():
     assert (
         format_training_epoch_progress_message(
@@ -1526,8 +1521,8 @@ def test_training_epoch_progress_includes_success_and_efficiency():
                 ),
             ],
         )
-        == "pass 2/4 [50.0%] | task 1/1 [100.0%]\n"
-        "                   train        eff=0.714 "
+            == "pass 2/4 [50.0%]      | task 1/1 [100.0%]\n"
+            "                        train        eff=0.714 "
         "succ=1.000 steps=7.0"
     )
 
@@ -1754,7 +1749,7 @@ def test_parse_train_args_accepts_best_config_shorthand(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--dataset",
             str(dataset_dir),
@@ -1813,7 +1808,7 @@ def test_parse_train_args_uses_algorithm_output_dir_by_default(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
         ],
     )
@@ -1832,7 +1827,7 @@ def test_parse_train_args_uses_tabular_output_root_by_default(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "q_learning",
         ],
     )
@@ -1852,7 +1847,7 @@ def test_parse_train_args_leaves_dataset_directory_output_for_resolution(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--dataset",
             str(dataset_dir),
@@ -1883,7 +1878,7 @@ def test_parse_train_args_leaves_dataset_name_output_for_resolution(
         "sys.argv",
         [
             "train.py",
-            "--algorithm",
+            "--algo",
             "ppo",
             "--dataset",
             dataset_dir.name,
@@ -2409,7 +2404,7 @@ def test_load_best_config_overrides_rejects_mismatched_algorithm(tmp_path):
 
     with pytest.raises(
         ValueError,
-        match="but --algorithm is 'ppo'",
+        match="but --algo is 'ppo'",
     ):
         load_best_config_overrides(
             config_path,
@@ -2884,6 +2879,71 @@ def test_append_validation_csv_migrates_legacy_schema(tmp_path):
     assert rows[2].endswith(",0.7,0.65")
 
 
+def test_initialization_state_round_trips_neural_weights():
+    source = torch.nn.Linear(3, 2)
+    target = torch.nn.Linear(3, 2)
+    with torch.no_grad():
+        source.weight.fill_(0.25)
+        source.bias.fill_(-0.5)
+
+    state = agent_initialization_state_dict(
+        "a2c",
+        SimpleNamespace(network=source),
+    )
+    load_agent_initialization_state(
+        "a2c",
+        SimpleNamespace(network=target),
+        state,
+    )
+
+    torch.testing.assert_close(
+        target.weight,
+        source.weight,
+    )
+    torch.testing.assert_close(
+        target.bias,
+        source.bias,
+    )
+
+
+def test_initialization_metric_splits_only_reports_initial_rows(
+    tmp_path,
+):
+    metrics_path = tmp_path / "validation_metrics.csv"
+    append_validation_csv(
+        metrics_path,
+        {
+            "split": "initial_train",
+            "dataset_epoch": 0,
+            "episodes": 2,
+            "success_rate": 0.5,
+            "average_episode_return": 1.0,
+            "mean_path_efficiency": 0.4,
+            "average_successful_path_efficiency": 0.8,
+            "weighted_path_success": 0.5,
+            "weighted_path_efficiency": 0.4,
+        },
+    )
+    append_validation_csv(
+        metrics_path,
+        {
+            "split": "validation",
+            "dataset_epoch": 1,
+            "episodes": 2,
+            "success_rate": 0.75,
+            "average_episode_return": 1.0,
+            "mean_path_efficiency": 0.6,
+            "average_successful_path_efficiency": 0.8,
+            "weighted_path_success": 0.7,
+            "weighted_path_efficiency": 0.65,
+        },
+    )
+
+    assert initialization_metric_splits(metrics_path) == {
+        "initial_train",
+    }
+
+
 def test_replay_early_stopping_from_validation_metrics(
     tmp_path,
 ):
@@ -2892,6 +2952,7 @@ def test_replay_early_stopping_from_validation_metrics(
         "split,dataset_epoch,episodes,success_rate,"
         "average_episode_return,mean_path_efficiency,"
         "average_successful_path_efficiency\n"
+        "initial_validation,0,2,1.0,2.0,0.99,0.99\n"
         "validation,1,2,0.5,1.0,0.4,0.8\n"
         "same_layout,1,2,0.5,1.0,0.5,0.8\n"
         "validation,2,2,0.5,1.0,0.45,0.8\n"

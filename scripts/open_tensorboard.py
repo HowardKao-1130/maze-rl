@@ -113,7 +113,8 @@ def parse_args():
     )
 
     parser.add_argument(
-        "--algorithm",
+        "--algo",
+        dest="algorithm",
         default="dqn",
         choices=[
             "dqn",

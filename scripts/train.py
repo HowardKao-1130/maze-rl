@@ -101,6 +101,14 @@ NEURAL_SNAPSHOT_ALGORITHMS = {
     "ppo",
 }
 
+INITIALIZATION_TRAIN_SPLIT = "initial_train"
+INITIALIZATION_VALIDATION_SPLIT = "initial_validation"
+INITIALIZATION_SPLITS = {
+    INITIALIZATION_TRAIN_SPLIT,
+    INITIALIZATION_VALIDATION_SPLIT,
+}
+TASK_SELECTION_PASS_PROGRESS_WIDTH = 21
+
 NEURAL_HYPERPARAMETERS = {
     "dqn": {
         "gamma",
@@ -685,7 +693,8 @@ def parse_args():
     parser = argparse.ArgumentParser()
 
     parser.add_argument(
-        "--algorithm",
+        "--algo",
+        dest="algorithm",
         required=True,
         choices=[
             "mc",
@@ -902,7 +911,7 @@ def parse_args():
         default=None,
         help=(
             "Load the tuned best hyperparameter combination for "
-            "--algorithm. This is automatic for neural training "
+            "--algo. This is automatic for neural training "
             "against a dataset bundle, or reuses the source config "
             "during --init-checkpoint fine-tuning. Otherwise, "
             "omitting the path reads "
@@ -1263,7 +1272,7 @@ def load_best_config_overrides(
     ):
         raise ValueError(
             f"{path} contains algorithm {config_algorithm!r}, "
-            f"but --algorithm is {algorithm!r}."
+            f"but --algo is {algorithm!r}."
         )
 
     raw_hyperparameters = selected_config.get(
@@ -1777,6 +1786,72 @@ def current_neural_state_dict(
     }
 
 
+def agent_initialization_state_dict(
+    algorithm: str,
+    agent,
+) -> dict:
+    """Capture only the model state needed for initialization evaluation."""
+    state = {
+        "algorithm": algorithm,
+    }
+
+    if algorithm in TABULAR_ALGORITHMS:
+        state["q"] = agent.q_state_dict()
+        return state
+
+    if algorithm == "dqn":
+        state.update(
+            {
+                "online_network_state_dict": {
+                    key: value.detach().cpu().clone()
+                    for key, value in agent.online_network.state_dict().items()
+                },
+                "target_network_state_dict": {
+                    key: value.detach().cpu().clone()
+                    for key, value in agent.target_network.state_dict().items()
+                },
+            }
+        )
+        return state
+
+    state["model_state_dict"] = current_neural_state_dict(
+        algorithm,
+        agent,
+    )
+    return state
+
+
+def load_agent_initialization_state(
+    algorithm: str,
+    agent,
+    state: dict,
+) -> None:
+    if state.get("algorithm") != algorithm:
+        raise RuntimeError(
+            "Initialization state algorithm "
+            f"{state.get('algorithm')!r} does not match "
+            f"requested algorithm {algorithm!r}."
+        )
+
+    if algorithm in TABULAR_ALGORITHMS:
+        agent.load_q_state_dict(state.get("q", {}))
+        return
+
+    if algorithm == "dqn":
+        agent.online_network.load_state_dict(
+            state["online_network_state_dict"]
+        )
+        agent.target_network.load_state_dict(
+            state["target_network_state_dict"]
+        )
+        return
+
+    network_module_for_algorithm(
+        algorithm,
+        agent,
+    ).load_state_dict(state["model_state_dict"])
+
+
 def load_neural_checkpoint_payload(
     path: Path,
     device: torch.device,
@@ -1885,7 +1960,6 @@ def load_initial_checkpoint_into_agent(
     agent,
     checkpoint: dict,
     checkpoint_path: Path,
-    inherit_entropy_coefficient: bool = True,
 ) -> None:
     state_dict = checkpoint["model_state_dict"]
     module = network_module_for_algorithm(
@@ -1908,14 +1982,61 @@ def load_initial_checkpoint_into_agent(
             agent.online_network.state_dict()
         )
 
-    if (
-        inherit_entropy_coefficient
-        and hasattr(agent, "entropy_coefficient")
-        and checkpoint.get("entropy_coefficient") is not None
-    ):
-        agent.entropy_coefficient = float(
-            checkpoint["entropy_coefficient"]
+
+def reconstruct_initialization_agent(
+    *,
+    algorithm: str,
+    env,
+    device: torch.device,
+    seed: int,
+    hyperparameters: dict,
+    network_architecture: str,
+    residual_layers: int,
+    initialization_state: dict | None,
+    initial_checkpoint: Path | None,
+) -> tuple[object, str]:
+    """Rebuild the pre-training agent without changing runtime RNG state."""
+    runtime_state = runtime_rng_state_dict()
+
+    try:
+        source = "persisted"
+        if initialization_state is None and initial_checkpoint is None:
+            configure_reproducibility(seed)
+            source = "seed_reconstruction"
+        elif initialization_state is None:
+            source = "initial_checkpoint"
+
+        initial_agent = create_agent(
+            algorithm=algorithm,
+            env=env,
+            device=device,
+            seed=seed,
+            hyperparameters=hyperparameters,
+            network_architecture=network_architecture,
+            residual_layers=residual_layers,
         )
+
+        if initialization_state is not None:
+            load_agent_initialization_state(
+                algorithm,
+                initial_agent,
+                initialization_state,
+            )
+        elif initial_checkpoint is not None:
+            checkpoint = load_neural_checkpoint_payload(
+                initial_checkpoint,
+                device,
+            )
+            load_initial_checkpoint_into_agent(
+                algorithm,
+                initial_agent,
+                checkpoint,
+                initial_checkpoint,
+            )
+
+        return initial_agent, source
+    finally:
+        load_runtime_rng_state(runtime_state)
 
 
 def model_snapshot_state_dict(
@@ -2449,7 +2570,7 @@ def prompt_existing_training_action(
         raise RuntimeError(
             "Existing training outputs were found. Rerun with "
             "--resume or use an interactive terminal to choose "
-            "reuse, resume, or override."
+            "resume or override."
         )
 
     complete = training_summary_is_complete(
@@ -2467,11 +2588,11 @@ def prompt_existing_training_action(
 
     if complete:
         response = input_fn(
-            "Choose reuse or override [reuse/override]: "
+            "Choose resume or override [resume/override]: "
         )
         normalized = response.strip().lower()
-        if normalized in {"reuse", "r", "keep", "k"}:
-            return "reuse"
+        if normalized in {"resume", "r"}:
+            return "resume"
         if normalized in {"override", "o"}:
             return "override"
         raise RuntimeError(
@@ -2595,7 +2716,7 @@ def apply_retroactive_resume_metadata(
     if metadata.get("algorithm") != args.algorithm:
         raise RuntimeError(
             "Stored training state algorithm does not match "
-            f"--algorithm {args.algorithm!r}."
+            f"--algo {args.algorithm!r}."
         )
 
     provided_fields = getattr(
@@ -2673,7 +2794,7 @@ def apply_resume_training_state_defaults(
     if metadata.get("algorithm") != args.algorithm:
         raise RuntimeError(
             "Stored training state algorithm does not match "
-            f"--algorithm {args.algorithm!r}."
+            f"--algo {args.algorithm!r}."
         )
 
     provided_fields = getattr(
@@ -3167,6 +3288,63 @@ def append_validation_csv(
         )
 
 
+def initialization_metric_splits(
+    path: Path,
+) -> set[str]:
+    return set(initialization_metric_rows(path))
+
+
+def initialization_metric_rows(
+    path: Path,
+) -> dict[str, dict]:
+    if not path.exists():
+        return {}
+
+    rows = {}
+    with path.open(newline="") as file:
+        for row in csv.DictReader(file):
+            split = row.get("split", "")
+            if split not in INITIALIZATION_SPLITS:
+                continue
+            row["mean_path_efficiency"] = float(
+                row["mean_path_efficiency"]
+            )
+            row["success_rate"] = float(
+                row["success_rate"]
+            )
+            rows[split] = row
+    return rows
+
+
+def validation_row_from_summary(
+    split: str,
+    dataset_epoch: int,
+    summary: dict,
+) -> dict:
+    validation_score = summary[
+        "average_path_efficiency"
+    ]
+    return {
+        "split": split,
+        "dataset_epoch": dataset_epoch,
+        "episodes": summary["episodes"],
+        "success_rate": summary["success_rate"],
+        "average_episode_return": summary[
+            "average_episode_return"
+        ],
+        "mean_path_efficiency": validation_score,
+        "average_successful_path_efficiency": summary[
+            "average_successful_path_efficiency"
+        ],
+        "weighted_path_success": summary[
+            "weighted_path_success"
+        ],
+        "weighted_path_efficiency": summary[
+            "weighted_path_efficiency"
+        ],
+    }
+
+
 def write_training_summary(
     path: Path,
     summary: dict,
@@ -3242,11 +3420,15 @@ def format_task_selection_pass_progress_prefix(
         / task_selection_pass_budget
         * 100.0
     )
-    return (
+    progress = (
         "pass "
         f"{dataset_epoch:>{len(str(task_selection_pass_budget))}d}/"
         f"{task_selection_pass_budget} "
-        f"[{progress_percent:.1f}%] | "
+        f"[{progress_percent:.1f}%]"
+    )
+    return (
+        f"{progress:<{TASK_SELECTION_PASS_PROGRESS_WIDTH}s}"
+        " | "
     )
 
 
@@ -3396,6 +3578,22 @@ def format_validation_progress_message(
         message += f" (best={best_score:.3f})"
 
     return message
+
+
+def format_initialization_progress_message(
+    split: str,
+    row: dict,
+) -> str:
+    split_label = {
+        INITIALIZATION_TRAIN_SPLIT: "train",
+        INITIALIZATION_VALIDATION_SPLIT: "val",
+    }.get(split, split)
+    return (
+        f"{'init':21s} | "
+        f"{split_label:<12s} "
+        f"eff={row['mean_path_efficiency']:.3f} "
+        f"succ={row['success_rate']:.3f}"
+    )
 
 
 def create_tensorboard_writer(
@@ -4072,11 +4270,6 @@ def main():
         if existing_action == "resume":
             args.resume = True
             best_config_overrides = None
-        elif existing_action == "reuse":
-            print(
-                "Reusing the existing completed training run."
-            )
-            return
         else:
             remove_existing_training_output(
                 preflight_existing_paths
@@ -4249,10 +4442,19 @@ def main():
             agent,
             initial_checkpoint,
             args.init_checkpoint,
-            inherit_entropy_coefficient=(
-                "entropy_coefficient"
-                not in explicit_hyperparameters
-            ),
+        )
+
+    initialization_state = None
+    initialization_source = None
+    if not args.resume:
+        initialization_state = agent_initialization_state_dict(
+            args.algorithm,
+            agent,
+        )
+        initialization_source = (
+            "initial_checkpoint"
+            if args.init_checkpoint is not None
+            else "fresh_initialization"
         )
 
     if args.algorithm == "dqn":
@@ -4630,6 +4832,14 @@ def main():
                 training_state_path
             ),
             "hyperparameters": agent_hyperparameters,
+            "initialization_evaluation": {
+                "source": initialization_source,
+                "splits": sorted(
+                    initialization_metric_splits(
+                        validation_metrics_path
+                    )
+                ),
+            },
         }
 
         if best_config_overrides is not None:
@@ -4665,6 +4875,7 @@ def main():
             build_training_summary("running"),
         )
 
+    replayed_validation = None
     if args.resume:
         if not training_state_path.exists():
             raise RuntimeError(
@@ -4675,6 +4886,12 @@ def main():
         training_state = load_training_state(
             training_state_path,
             device,
+        )
+        initialization_state = training_state.get(
+            "initialization_agent"
+        )
+        initialization_source = training_state.get(
+            "initialization_source"
         )
         validate_training_state_metadata(
             training_state,
@@ -4832,6 +5049,137 @@ def main():
             f"{training_state_path}"
         )
 
+    def ensure_initialization_evaluation() -> None:
+        nonlocal initialization_state
+        nonlocal initialization_source
+
+        if args.algorithm not in NEURAL_ALGORITHMS:
+            return
+
+        required_splits = set()
+        if args.train_greedy:
+            required_splits.add(
+                INITIALIZATION_TRAIN_SPLIT
+            )
+        if "validation" in validation_envs:
+            required_splits.add(
+                INITIALIZATION_VALIDATION_SPLIT
+            )
+
+        existing_initialization_rows = initialization_metric_rows(
+            validation_metrics_path
+        )
+        missing_splits = required_splits - set(
+            existing_initialization_rows
+        )
+
+        if not args.no_progress:
+            for split in (
+                INITIALIZATION_TRAIN_SPLIT,
+                INITIALIZATION_VALIDATION_SPLIT,
+            ):
+                if split in required_splits and split in existing_initialization_rows:
+                    print(
+                        format_initialization_progress_message(
+                            split,
+                            existing_initialization_rows[split],
+                        ),
+                        flush=True,
+                    )
+
+        if not missing_splits:
+            return
+
+        initial_agent = agent
+        if args.resume:
+            try:
+                initial_agent, reconstructed_source = (
+                    reconstruct_initialization_agent(
+                        algorithm=args.algorithm,
+                        env=env,
+                        device=device,
+                        seed=args.seed,
+                        hyperparameters=agent_hyperparameters,
+                        network_architecture=args.network_architecture,
+                        residual_layers=args.residual_layers,
+                        initialization_state=initialization_state,
+                        initial_checkpoint=args.init_checkpoint,
+                    )
+                )
+                initialization_source = reconstructed_source
+            except (OSError, RuntimeError, ValueError, KeyError) as exc:
+                initialization_source = "unavailable"
+                print(
+                    "Warning: could not reconstruct initialization "
+                    f"performance: {exc}"
+                )
+                return
+
+        if initialization_state is None:
+            initialization_state = agent_initialization_state_dict(
+                args.algorithm,
+                initial_agent,
+            )
+
+        evaluation_specs = []
+        if INITIALIZATION_TRAIN_SPLIT in missing_splits:
+            evaluation_specs.append(
+                (
+                    INITIALIZATION_TRAIN_SPLIT,
+                    env,
+                    (
+                        task_indices
+                        if args.validation_all_tasks
+                        else None
+                    ),
+                )
+            )
+        if INITIALIZATION_VALIDATION_SPLIT in missing_splits:
+            validation_env = validation_envs[
+                "validation"
+            ]
+            evaluation_specs.append(
+                (
+                    INITIALIZATION_VALIDATION_SPLIT,
+                    validation_env,
+                    (
+                        list(range(validation_env.num_tasks))
+                        if args.validation_all_tasks
+                        else None
+                    ),
+                )
+            )
+
+        for split, evaluation_env, task_indices_for_eval in evaluation_specs:
+            _, evaluation_summary = evaluate(
+                algorithm=args.algorithm,
+                agent=initial_agent,
+                env=evaluation_env,
+                episodes=args.validation_episodes,
+                seed=args.seed,
+                task_indices=task_indices_for_eval,
+            )
+            row = validation_row_from_summary(
+                split,
+                0,
+                evaluation_summary,
+            )
+            append_validation_csv(
+                validation_metrics_path,
+                row,
+            )
+            if not args.no_progress:
+                print(
+                    format_initialization_progress_message(
+                        split,
+                        row,
+                    ),
+                    flush=True,
+                )
+
+    ensure_initialization_evaluation()
+
+    if args.resume and replayed_validation is not None:
         if not args.no_progress:
             for progress in replayed_validation[
                 "validation_progress"
@@ -4934,6 +5282,8 @@ def main():
                     args.algorithm,
                     agent,
                 ),
+                "initialization_agent": initialization_state,
+                "initialization_source": initialization_source,
                 "sampler": sampler.state_dict(),
                 "rng": runtime_rng_state_dict(),
                 "progress": {

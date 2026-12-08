@@ -20,7 +20,7 @@ beyond `v3`. To inspect every completed version of one algorithm, pass its
 name:
 
 ```bash
-python scripts/interactive_maze.py --algorithm ppo
+python scripts/interactive_maze.py --algo ppo
 ```
 
 Use the Rotate, Flip, and Invert controls to transform the complete task,
@@ -75,6 +75,34 @@ python scripts/generate_dataset.py \
   --test-mazes 500 \
   --tasks-per-maze 5
 ```
+
+### Detect duplicate layouts
+
+Scan a dataset bundle, or pass one or more split files, to report exact
+duplicates, D4-equivalent layouts (rotations/reflections), and layouts within
+four differing wall-grid cells. The interactive failure log can be scanned
+directly as well. Inputs are read-only; no layouts are removed or rewritten.
+
+```bash
+python scripts/detect_duplicate_layouts.py \
+  --dataset data/datasets/<dataset-name>
+```
+
+For the Interactive Maze failure log:
+
+```bash
+python scripts/detect_duplicate_layouts.py \
+  --failure-log runs/interactive_maze/failure_runs.jsonl
+```
+
+Near matches use sampled-cell screening followed by an exact D4-aware Hamming
+distance check, so the default mode cannot produce false positives but may
+miss a near pair in unusual cases. The terminal output shows up to 1,000
+matches. Use `--exhaustive` when the input is small and every pair must be
+compared. For failure logs, the detector also aligns the recorded initial
+start position under each D4 transform, treats a one-cell Manhattan change as
+a start perturbation by default, and recognizes reversed start/goal tasks.
+The log does not contain later agent trajectory positions.
 
 ### Generate a stratified dataset
 
@@ -155,7 +183,7 @@ resolves the full training and validation splits from the same directory:
 
 ```bash
 python scripts/train_dnn.py \
-  --algorithm ppo \
+  --algo ppo \
   --dataset <dataset-name> \
   --rollouts-per-task 1000 \
   --plot
@@ -168,7 +196,7 @@ takes precedence over the target dataset's config:
 
 ```bash
 python scripts/train_dnn.py \
-  --algorithm ppo \
+  --algo ppo \
   --dataset <dataset-name> \
   --rollouts-per-task 1000
 ```
@@ -181,7 +209,7 @@ values are desired; otherwise the agent constructor defaults are used.
 `train.py` contains the shared implementation for both tabular and neural
 agents. Supported algorithms include `mc`, `sarsa`, `q_learning`, `dyna_q`, `dqn`,
 `reinforce`, `a2c`, `ppo`, and `grpo`. If existing training artifacts are
-found, the command prompts to resume, reuse a completed run, or override it.
+found, the command prompts to resume or override it.
 
 ### Tune a neural agent
 
@@ -189,7 +217,7 @@ Run a 20-combination sweep with Optuna's TPE sampler, which is the default:
 
 ```bash
 python scripts/tune_dnn.py \
-  --algorithm ppo \
+  --algo ppo \
   --dataset <dataset-name> \
   --hyperparameter-combinations 20 \
   --rollouts-per-task 200
@@ -199,7 +227,7 @@ Use a seeded random sampler when preferred:
 
 ```bash
 python scripts/tune_dnn.py \
-  --algorithm ppo \
+  --algo ppo \
   --dataset <dataset-name> \
   --sampler random \
   --hyperparameter-combinations 20 \
@@ -352,7 +380,7 @@ single-rollout agent for 100,000 rollout attempts: 20 rollout attempts for each
 of the 5000 selected tasks.
 
 ```bash
-python scripts/train.py --algorithm q_learning --rollouts-per-task 20
+python scripts/train.py --algo q_learning --rollouts-per-task 20
 ```
 
 Plot aggregate training curves:
@@ -395,10 +423,10 @@ Training writes `metrics.csv`, `training_state.pt`, a `checkpoint.pkl` for
 tabular algorithms or `checkpoint.pt` for neural algorithms, and this plot
 automatically at the end of each run. If an output directory already contains
 training artifacts, the command identifies the run as incomplete or complete
-and prompts interactively. For an incomplete run, choose `resume` to restore
-it or `override` to start fresh; for a complete run, choose `reuse` to leave
-it unchanged or `override` to start fresh. Non-interactive runs must pass
-`--resume` or use a new output directory. Pass `--resume` to restore
+and prompts interactively. Choose `resume` to continue an incomplete run or
+reconcile a completed run's missing artifacts; choose `override` to start
+fresh. Non-interactive runs must pass `--resume` or use a new output directory.
+Pass `--resume` to restore
 `training_state.pt`, including model, optimizer, sampler, RNG, counter,
 pending-metric, and validation state. When restoring full training state,
 omitted run-identity arguments such as the
@@ -416,18 +444,25 @@ For transfer learning or fine-tuning on a new dataset, pass a neural checkpoint
 with `--init-checkpoint`. This loads only the model weights from that exact
 checkpoint path and starts fresh optimizer, replay, sampler, RNG, and progress
 state for the new dataset. Its recorded tuned configuration is reused by
-default, including the live entropy coefficient when the checkpoint records
-one, while explicit CLI hyperparameters can override it. The source and target
+default, while the entropy coefficient starts fresh from that configuration
+unless explicitly overridden by a CLI hyperparameter. The source and target
 algorithm, maze dimensions,
 action count, and encoder settings must be compatible; encoder settings are
 inherited from the source checkpoint unless explicitly supplied. For example,
 to fine-tune a PPO checkpoint from a v3 dataset on v4:
 
 ```bash
-python scripts/train_dnn.py --algorithm ppo \
+python scripts/train_dnn.py --algo ppo \
   --dataset data/datasets/v4 \
   --init-checkpoint runs/dnn/v3/training/ppo/best_checkpoint.pt
 ```
+
+Neural training also records initialization performance at dataset epoch `0`
+in `validation_metrics.csv`, using greedy rollouts on the training and
+validation splits before the first gradient update. The exact initialization
+model is saved in `training_state.pt`. When an older run is resumed, the
+recorded initialization checkpoint or a seeded reconstruction is used when
+available; reconstruction is reported as best-effort.
 
 When resuming a run, `--init-checkpoint` is optional. If supplied, it must be
 the same checkpoint path recorded when the run was started; the full training
@@ -470,7 +505,7 @@ another log directory.
 Neural-agent hyperparameters can be passed directly to training, for example:
 
 ```bash
-python scripts/train.py --algorithm dqn --rollouts-per-task 20 --learning-rate 0.0001 --batch-size 64 --epsilon-decay 0.999
+python scripts/train.py --algo dqn --rollouts-per-task 20 --learning-rate 0.0001 --batch-size 64 --epsilon-decay 0.999
 ```
 
 Neural agents use the original two-convolution encoder by default. A residual
@@ -480,7 +515,7 @@ residual blocks and defaults to 2. Encoder design can also be configured with
 `--feature-dim`:
 
 ```bash
-python scripts/train.py --algorithm ppo --network-architecture residual --residual-layers 2
+python scripts/train.py --algo ppo --network-architecture residual --residual-layers 2
 ```
 
 The selected architecture is stored in checkpoints and training state, so
@@ -603,7 +638,7 @@ data/datasets/<dataset>/
 Then tune against the pre-generated dataset bundle:
 
 ```bash
-python scripts/tune_dnn.py --algorithm ppo --dataset v3_dataset_5000x500x500_t5_seed42_stratified_s00_m60_l40_dedupe050
+python scripts/tune_dnn.py --algo ppo --dataset v3_dataset_5000x500x500_t5_seed42_stratified_s00_m60_l40_dedupe050
 ```
 
 The tuner requires an explicit dataset or split paths. With a dataset
@@ -674,7 +709,7 @@ under `data/datasets` or point at a dataset directory; training then uses its
 under the matching `runs/dnn/<dataset-directory>/training/<algorithm>` directory:
 
 ```bash
-python scripts/train_dnn.py --algorithm ppo --dataset v3_dataset_5000x500x500_t5_seed42_stratified_s00_m60_l40_dedupe050 --rollouts-per-task 1000
+python scripts/train_dnn.py --algo ppo --dataset v3_dataset_5000x500x500_t5_seed42_stratified_s00_m60_l40_dedupe050 --rollouts-per-task 1000
 ```
 
 `--best-config` reads
@@ -766,7 +801,7 @@ default evaluation uses
 `runs/dnn/<dataset>/training/<algorithm>_residual/checkpoint.pt`:
 
 ```bash
-python scripts/evaluate.py --algorithm q_learning \
+python scripts/evaluate.py --algo q_learning \
   --dataset data/datasets/<dataset>/train.npz
 ```
 
@@ -793,7 +828,7 @@ For tabular checkpoints trained with the current script, evaluation also writes
 Q-value maze plots from evenly spaced training snapshots:
 
 ```bash
-python scripts/evaluate.py --algorithm q_learning \
+python scripts/evaluate.py --algo q_learning \
   --checkpoint runs/tabular/training/q_learning/checkpoint.pkl \
   --dataset data/datasets/<dataset>/train.npz
 ```
@@ -811,7 +846,7 @@ Q/state-value plots. They are disabled by default.
 Open an existing task video with:
 
 ```bash
-python scripts/open_q_video.py --algorithm q_learning --task-index 0
+python scripts/open_q_video.py --algo q_learning --task-index 0
 ```
 
 ## Artifact releases

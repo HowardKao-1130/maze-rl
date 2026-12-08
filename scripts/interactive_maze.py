@@ -558,7 +558,8 @@ def parse_args(
         help="Torch device for inference (default: cpu).",
     )
     parser.add_argument(
-        "--algorithm",
+        "--algo",
+        dest="algorithm",
         default=None,
         help=(
             "Show every available version of one algorithm instead of the "
