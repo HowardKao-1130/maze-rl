@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 import random
 from types import SimpleNamespace
@@ -46,11 +47,10 @@ from scripts.train import (
     append_validation_csv,
     apply_resume_training_state_defaults,
     apply_retroactive_resume_metadata,
-    confirm_overwrite_existing_training_output,
     configure_initial_checkpoint,
     configure_reproducibility,
     dataset_bundle_dir_for_reference,
-    default_experiment_output_dir,
+    default_experiment_run_parent_dir,
     effective_early_stopping_patience,
     format_task_selection_pass_task_progress_message,
     format_training_epoch_progress_message,
@@ -71,7 +71,6 @@ from scripts.train import (
     log_tensorboard_training_round,
     neural_hyperparameters_from_args,
     optimization_epochs_for_round,
-    output_algorithm_name,
     parse_args as parse_train_args,
     replay_early_stopping_from_validation_metrics,
     resolve_best_config_path,
@@ -79,7 +78,6 @@ from scripts.train import (
     resume_training_state_allowed_mismatches,
     resolve_dataset_bundle_args,
     remove_existing_training_output,
-    resolve_resume_training_state_path,
     save_neural_checkpoint_state,
     save_training_state,
     should_record_train_greedy_validation,
@@ -89,11 +87,20 @@ from scripts.train import (
     task_selection_passes_for_budget,
     tensorboard_default_enabled,
     training_summary_status,
-    training_summary_is_complete,
     training_state_metadata,
     validate_training_state_metadata,
     validate_neural_hyperparameters,
-    prompt_existing_training_action,
+    resolve_training_run_directory,
+    training_output_paths,
+)
+from scripts.run_layout import (
+    FINETUNING_PHASE,
+    TRAINING_PHASE,
+    create_run_directory,
+    load_run_manifest,
+    model_variant_name,
+    run_parent_directory,
+    write_run_manifest,
 )
 
 
@@ -966,46 +973,6 @@ def test_initial_checkpoint_rejects_incompatible_weights(tmp_path):
         )
 
 
-def test_output_algorithm_name_uses_shared_algorithm_directory():
-    assert output_algorithm_name(
-        "ppo",
-        "baseline",
-    ) == "ppo"
-    assert output_algorithm_name(
-        "ppo",
-        "residual",
-    ) == "ppo"
-
-
-def test_resume_uses_shared_algorithm_state_directory(
-    tmp_path,
-):
-    state_path = (
-        tmp_path
-        / "ppo"
-        / "training_state.pt"
-    )
-    state_path.parent.mkdir()
-    torch.save(
-        {
-            "metadata": {
-                "algorithm": "ppo",
-                "network_architecture": "residual",
-            },
-        },
-        state_path,
-    )
-
-    resolved_path = resolve_resume_training_state_path(
-        output_dir=tmp_path,
-        algorithm="ppo",
-        network_architecture="baseline",
-        network_architecture_was_provided=False,
-    )
-
-    assert resolved_path == state_path
-
-
 def test_training_accepts_residual_network_configuration(
     monkeypatch,
 ):
@@ -1194,117 +1161,145 @@ def test_training_rejects_removed_validation_interval_flag(
         parse_train_args()
 
 
-def test_fresh_training_requires_confirmation_before_overwrite(
-    tmp_path,
-):
-    metrics_path = tmp_path / "metrics.csv"
-    metrics_path.write_text("old metrics\n")
+def test_create_run_directory_uses_readable_unique_name(tmp_path):
+    run_dir = create_run_directory(
+        tmp_path / "ppo" / "cnn-baseline",
+        run_name="Fresh GRU idea",
+        now=datetime(2026, 12, 8, 1, 2, 3),
+        token="abc12345",
+    )
 
-    with pytest.raises(
-        RuntimeError,
-        match="Refusing to overwrite",
-    ):
-        confirm_overwrite_existing_training_output(
-            [metrics_path],
-            interactive=False,
+    assert run_dir == (
+        tmp_path
+        / "ppo"
+        / "cnn-baseline"
+        / "run-20261208-010203-abc12345__fresh-gru-idea"
+    )
+
+
+def test_model_variant_name_keeps_architecture_variants_separate():
+    assert model_variant_name(
+        "ppo",
+        "baseline",
+        2,
+    ) == "cnn-baseline"
+    assert model_variant_name(
+        "ppo",
+        "residual",
+        3,
+    ) == "cnn-residual-l3"
+    assert model_variant_name(
+        "q_learning",
+        "baseline",
+        2,
+    ) == "tabular"
+
+
+def test_run_parent_directory_includes_phase_algorithm_and_variant():
+    assert run_parent_directory(
+        runs_root=Path("runs/dnn"),
+        dataset_name="v4_dataset",
+        phase=FINETUNING_PHASE,
+        algorithm="ppo",
+        model_variant="cnn-baseline",
+    ) == Path(
+        "runs/dnn/v4_dataset/finetuning/ppo/cnn-baseline"
+    )
+
+
+def test_run_manifest_round_trips(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    manifest = {
+        "schema_version": 1,
+        "run_id": "run-001",
+        "phase": TRAINING_PHASE,
+    }
+
+    write_run_manifest(run_dir, manifest)
+
+    assert load_run_manifest(run_dir) == manifest
+
+
+def test_fresh_run_allocates_a_new_directory(tmp_path):
+    args = SimpleNamespace(
+        resume=False,
+        overwrite=False,
+        run_dir=None,
+        run_name="baseline",
+        experiment_root=tmp_path / "runs",
+        experiment_name="dataset",
+        dataset=tmp_path / "dataset" / "train.npz",
+        algorithm="ppo",
+        network_architecture="baseline",
+        residual_layers=2,
+    )
+    args.dataset.parent.mkdir()
+    (args.dataset.parent / "metadata.json").write_text(
+        json.dumps(
+            {
+                "train_mazes": 2000,
+                "validation_mazes": 200,
+                "test_mazes": 200,
+                "tasks_per_maze": 5,
+                "master_seed": 42,
+            }
+        )
+    )
+
+    run_dir = resolve_training_run_directory(
+        args,
+        phase=TRAINING_PHASE,
+    )
+
+    assert run_dir.parent == (
+        tmp_path
+        / "runs"
+        / "v1_dataset_2000x200x200_t5_seed42"
+        / "training"
+        / "ppo"
+        / "cnn-baseline"
+    )
+    assert run_dir.name.endswith("__baseline")
+    assert run_dir.is_dir()
+
+
+def test_existing_run_requires_explicit_resume_or_overwrite(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    args = SimpleNamespace(
+        resume=False,
+        overwrite=False,
+        run_dir=run_dir,
+    )
+
+    with pytest.raises(RuntimeError, match="already exists"):
+        resolve_training_run_directory(
+            args,
+            phase=TRAINING_PHASE,
         )
 
-    assert metrics_path.exists()
 
+def test_overwrite_removes_known_artifacts_without_prompt(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    for path in training_output_paths(run_dir, "ppo"):
+        path.write_text("old")
 
-def test_fresh_training_confirmation_can_remove_existing_outputs(
-    tmp_path,
-):
-    metrics_path = tmp_path / "metrics.csv"
-    checkpoint_path = tmp_path / "checkpoint.pt"
-    metrics_path.write_text("old metrics\n")
-    checkpoint_path.write_text("old checkpoint\n")
-
-    confirm_overwrite_existing_training_output(
-        [
-            metrics_path,
-            checkpoint_path,
-        ],
-        interactive=True,
-        input_fn=lambda _prompt: "OVERWRITE",
-    )
-    remove_existing_training_output(
-        [
-            metrics_path,
-            checkpoint_path,
-        ]
+    args = SimpleNamespace(
+        resume=False,
+        overwrite=True,
+        run_dir=run_dir,
+        algorithm="ppo",
     )
 
-    assert not metrics_path.exists()
-    assert not checkpoint_path.exists()
-
-
-@pytest.mark.parametrize(
-    ("status", "expected"),
-    [
-        ("completed", True),
-        ("early_stopped", True),
-        ("running", False),
-        ("interrupted", False),
-    ],
-)
-def test_training_summary_is_complete(
-    tmp_path,
-    status,
-    expected,
-):
-    summary_path = tmp_path / "training_summary.json"
-    summary_path.write_text(
-        json.dumps({"status": status})
+    resolved = resolve_training_run_directory(
+        args,
+        phase=TRAINING_PHASE,
     )
 
-    assert training_summary_is_complete(
-        summary_path
-    ) is expected
-
-
-def test_incomplete_training_prompts_for_resume(
-    tmp_path,
-):
-    summary_path = tmp_path / "training_summary.json"
-    state_path = tmp_path / "training_state.pt"
-    metrics_path = tmp_path / "metrics.csv"
-    summary_path.write_text(
-        json.dumps({"status": "interrupted"})
-    )
-    state_path.write_bytes(b"state")
-    metrics_path.write_text("partial")
-
-    action = prompt_existing_training_action(
-        [summary_path, state_path, metrics_path],
-        training_summary_path=summary_path,
-        training_state_path=state_path,
-        interactive=True,
-        input_fn=lambda _prompt: "resume",
-    )
-
-    assert action == "resume"
-
-
-def test_complete_training_prompts_for_resume_or_override(
-    tmp_path,
-):
-    summary_path = tmp_path / "training_summary.json"
-    state_path = tmp_path / "training_state.pt"
-    summary_path.write_text(
-        json.dumps({"status": "completed"})
-    )
-    state_path.write_bytes(b"state")
-
-    action = prompt_existing_training_action(
-        [summary_path, state_path],
-        training_summary_path=summary_path,
-        training_state_path=state_path,
-        interactive=True,
-        input_fn=lambda _prompt: "resume",
-    )
-
-    assert action == "resume"
+    assert resolved == run_dir
+    assert list(run_dir.iterdir()) == []
 
 
 def test_resume_training_state_defaults_to_stored_metadata(
@@ -1801,7 +1796,7 @@ def test_resolve_best_config_path_keeps_explicit_json_file():
     ) == Path("configs/dqn_best.json")
 
 
-def test_parse_train_args_uses_algorithm_output_dir_by_default(
+def test_parse_train_args_defaults_to_new_run_allocation(
     monkeypatch,
 ):
     monkeypatch.setattr(
@@ -1815,83 +1810,39 @@ def test_parse_train_args_uses_algorithm_output_dir_by_default(
 
     args = parse_train_args()
 
-    assert args.output_dir == Path(
-        "runs/dnn/training"
-    )
+    assert args.run_dir is None
+    assert args.run_name is None
+    assert args.resume is False
+    assert args.overwrite is False
 
 
-def test_parse_train_args_uses_tabular_output_root_by_default(
-    monkeypatch,
-):
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "train.py",
-            "--algo",
-            "q_learning",
-        ],
-    )
-
-    args = parse_train_args()
-
-    assert args.output_dir == Path("runs/tabular/training")
-
-
-def test_parse_train_args_leaves_dataset_directory_output_for_resolution(
+def test_parse_train_args_accepts_explicit_run_actions(
     monkeypatch,
     tmp_path,
 ):
-    dataset_dir = tmp_path / "dataset_bundle"
-    dataset_dir.mkdir()
+    run_dir = tmp_path / "run"
     monkeypatch.setattr(
         "sys.argv",
         [
             "train.py",
             "--algo",
             "ppo",
-            "--dataset",
-            str(dataset_dir),
+            "--run-dir",
+            str(run_dir),
+            "--run-name",
+            "gru-fresh",
+            "--overwrite",
         ],
     )
 
     args = parse_train_args()
 
-    assert args.dataset == dataset_dir
-    assert args.output_dir is None
+    assert args.run_dir == run_dir
+    assert args.run_name == "gru-fresh"
+    assert args.overwrite is True
 
 
-def test_parse_train_args_leaves_dataset_name_output_for_resolution(
-    monkeypatch,
-    tmp_path,
-):
-    dataset_dir = (
-        tmp_path
-        / "data"
-        / "datasets"
-        / "v2_dataset_5000x500x500_t5_seed42"
-    )
-    dataset_dir.mkdir(
-        parents=True,
-    )
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "train.py",
-            "--algo",
-            "ppo",
-            "--dataset",
-            dataset_dir.name,
-        ],
-    )
-
-    args = parse_train_args()
-
-    assert args.dataset == Path("v2_dataset_5000x500x500_t5_seed42")
-    assert args.output_dir is None
-
-
-def test_resolve_dataset_bundle_args_infers_splits_and_output(
+def test_resolve_dataset_bundle_args_infers_splits(
     tmp_path,
 ):
     dataset_dir = tmp_path / "v2_dataset_5000x500x500_t5_seed42"
@@ -1911,7 +1862,6 @@ def test_resolve_dataset_bundle_args_infers_splits_and_output(
         dataset=dataset_dir,
         validation_dataset=None,
         same_layout_dataset=None,
-        output_dir=None,
         experiment_name=None,
         experiment_root=tmp_path / "runs",
     )
@@ -1922,11 +1872,8 @@ def test_resolve_dataset_bundle_args_infers_splits_and_output(
     assert args.validation_dataset == validation_path
     assert args.same_layout_dataset == same_layout_path
     assert args.natural_validation_dataset == natural_validation_path
-    assert args.output_dir == (
-        tmp_path
-        / "runs"
-        / "v2_dataset_5000x500x500_t5_seed42"
-        / "training"
+    assert args.dataset_bundle_name == (
+        "v2_dataset_5000x500x500_t5_seed42"
     )
 
 
@@ -1945,7 +1892,6 @@ def test_resolve_dataset_bundle_args_allows_missing_same_layout_split(
         dataset=dataset_dir,
         validation_dataset=None,
         same_layout_dataset=None,
-        output_dir=None,
         experiment_name=None,
         experiment_root=tmp_path / "runs",
     )
@@ -1975,7 +1921,6 @@ def test_resolve_dataset_bundle_args_can_disable_found_same_layout_split(
         validation_dataset=None,
         same_layout_dataset=None,
         disable_same_layout_dataset=True,
-        output_dir=None,
         experiment_name=None,
         experiment_root=tmp_path / "runs",
     )
@@ -2082,11 +2027,8 @@ def test_resolve_dataset_bundle_args_accepts_dataset_name(
     assert args.same_layout_dataset == same_layout_path.relative_to(
         tmp_path
     )
-    assert args.output_dir == (
-        tmp_path
-        / "runs"
-        / "v2_dataset_5000x500x500_t5_seed42"
-        / "training"
+    assert args.dataset_bundle_name == (
+        "v2_dataset_5000x500x500_t5_seed42"
     )
 
 
@@ -2102,14 +2044,11 @@ def test_resolve_dataset_bundle_args_preserves_explicit_paths(
     )
     explicit_validation = tmp_path / "custom_validation.npz"
     explicit_same_layout = tmp_path / "custom_same_layout.npz"
-    explicit_output = tmp_path / "custom_output"
-
     args = SimpleNamespace(
         algorithm="dqn",
         dataset=dataset_dir,
         validation_dataset=explicit_validation,
         same_layout_dataset=explicit_same_layout,
-        output_dir=explicit_output,
         experiment_name=None,
         experiment_root=tmp_path / "runs",
     )
@@ -2119,13 +2058,9 @@ def test_resolve_dataset_bundle_args_preserves_explicit_paths(
     assert args.dataset == dataset_dir / "train.npz"
     assert args.validation_dataset == explicit_validation
     assert args.same_layout_dataset == explicit_same_layout
-    assert args.output_dir == explicit_output
 
 
-def test_resolve_dataset_bundle_args_uses_tabular_dataset_root(
-    monkeypatch,
-    tmp_path,
-):
+def test_resolve_dataset_bundle_args_sets_bundle_name(tmp_path):
     dataset_dir = tmp_path / "dataset_bundle"
     dataset_dir.mkdir()
     for split in (
@@ -2135,33 +2070,18 @@ def test_resolve_dataset_bundle_args_uses_tabular_dataset_root(
     ):
         (dataset_dir / split).write_bytes(b"")
 
-    tabular_root = tmp_path / "tabular-runs"
-    dnn_root = tmp_path / "dnn-runs"
-    monkeypatch.setattr(
-        "scripts.train.DEFAULT_TABULAR_OUTPUT_ROOT",
-        tabular_root,
-    )
-    monkeypatch.setattr(
-        "scripts.train.DEFAULT_EXPERIMENT_OUTPUT_ROOT",
-        dnn_root,
-    )
     args = SimpleNamespace(
         algorithm="q_learning",
         dataset=dataset_dir,
         validation_dataset=None,
         same_layout_dataset=None,
-        output_dir=None,
         experiment_name=None,
         experiment_root=None,
     )
 
     resolve_dataset_bundle_args(args)
 
-    assert args.output_dir == (
-        tabular_root
-        / "dataset_bundle"
-        / "training"
-    )
+    assert args.dataset_bundle_name == "dataset_bundle"
 
 
 def test_resolve_dataset_bundle_args_requires_train_split(
@@ -2175,7 +2095,6 @@ def test_resolve_dataset_bundle_args_requires_train_split(
         dataset=dataset_dir,
         validation_dataset=None,
         same_layout_dataset=None,
-        output_dir=None,
         experiment_name=None,
         experiment_root=tmp_path / "runs",
     )
@@ -2187,7 +2106,7 @@ def test_resolve_dataset_bundle_args_requires_train_split(
         resolve_dataset_bundle_args(args)
 
 
-def test_train_experiment_output_dir_uses_dataset_metadata(
+def test_train_experiment_run_parent_uses_dataset_metadata(
     tmp_path,
 ):
     dataset_dir = tmp_path / "dataset"
@@ -2208,16 +2127,21 @@ def test_train_experiment_output_dir_uses_dataset_metadata(
         )
     )
 
-    assert default_experiment_output_dir(
+    assert default_experiment_run_parent_dir(
         experiment_name="dataset",
         dataset_path=dataset_path,
         algorithm="ppo",
+        network_architecture="baseline",
+        residual_layers=2,
+        phase=TRAINING_PHASE,
         experiment_root=tmp_path / "runs",
     ) == (
         tmp_path
         / "runs"
         / "v1_dataset_2000x200x200_t5_seed42"
         / "training"
+        / "ppo"
+        / "cnn-baseline"
     )
 
 

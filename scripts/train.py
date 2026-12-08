@@ -78,6 +78,15 @@ from scripts.dataset_paths import (
     DatasetBundlePaths,
     dataset_bundle_dir_for_reference,
 )
+from scripts.run_layout import (
+    FINETUNING_PHASE,
+    TRAINING_PHASE,
+    create_run_directory,
+    load_run_manifest,
+    model_variant_name,
+    run_parent_directory,
+    write_run_manifest,
+)
 
 
 TABULAR_ALGORITHMS = {
@@ -282,20 +291,14 @@ def apply_default_best_config(args) -> None:
         args.best_config = BEST_CONFIG_DEFAULT_SENTINEL
 
 
-def default_output_dir(
-    algorithm: str,
-) -> Path:
-    if algorithm in TABULAR_ALGORITHMS:
-        return DEFAULT_TABULAR_OUTPUT_ROOT / "training"
-
-    return DEFAULT_EXPERIMENT_OUTPUT_ROOT / "training"
-
-
-def default_experiment_output_dir(
+def default_experiment_run_parent_dir(
     *,
     experiment_name: str,
     dataset_path: Path,
     algorithm: str,
+    network_architecture: str,
+    residual_layers: int,
+    phase: str,
     experiment_root: Path | None = None,
 ) -> Path:
     if experiment_root is None:
@@ -305,67 +308,19 @@ def default_experiment_output_dir(
             else DEFAULT_EXPERIMENT_OUTPUT_ROOT
         )
 
-    return dataset_run_output_dir(
-        experiment_root,
-        experiment_dataset_name_for_path(
+    return run_parent_directory(
+        runs_root=experiment_root,
+        dataset_name=experiment_dataset_name_for_path(
             experiment_name,
             dataset_path,
         ),
-        "training",
-    )
-
-
-def output_algorithm_name(
-    algorithm: str,
-    network_architecture: str,
-    residual_layers: int = DEFAULT_RESIDUAL_LAYERS,
-) -> str:
-    """Return the canonical output directory for an algorithm.
-
-    Architecture choices are stored in training metadata and checkpoints,
-    rather than encoded in the directory name.  The architecture arguments
-    remain in this helper's signature for callers that still pass them.
-    """
-    del network_architecture, residual_layers
-    return algorithm
-
-
-def resolve_resume_training_state_path(
-    *,
-    output_dir: Path,
-    algorithm: str,
-    network_architecture: str,
-    network_architecture_was_provided: bool,
-    residual_layers: int = DEFAULT_RESIDUAL_LAYERS,
-) -> Path:
-    del network_architecture
-    del network_architecture_was_provided
-    del residual_layers
-
-    return (
-        output_dir
-        / algorithm
-        / "training_state.pt"
-    )
-
-
-def dataset_bundle_output_dir(
-    *,
-    dataset_dir: Path,
-    algorithm: str,
-    experiment_root: Path | None = None,
-) -> Path:
-    if experiment_root is None:
-        experiment_root = (
-            DEFAULT_TABULAR_OUTPUT_ROOT
-            if algorithm in TABULAR_ALGORITHMS
-            else DEFAULT_EXPERIMENT_OUTPUT_ROOT
-        )
-
-    return dataset_run_output_dir(
-        experiment_root,
-        dataset_dir.name,
-        "training",
+        phase=phase,
+        algorithm=algorithm,
+        model_variant=model_variant_name(
+            algorithm,
+            network_architecture,
+            residual_layers,
+        ),
     )
 
 
@@ -426,17 +381,6 @@ def resolve_dataset_bundle_args(args) -> None:
             args.natural_validation_dataset = (
                 natural_validation_dataset
             )
-
-    if (
-        args.output_dir is None
-        and args.experiment_name is None
-    ):
-        args.output_dir = dataset_bundle_output_dir(
-            dataset_dir=dataset_dir,
-            algorithm=args.algorithm,
-            experiment_root=args.experiment_root,
-        )
-
 
 RESUME_METADATA_CLI_OPTIONS = {
     "dataset": ("--dataset",),
@@ -755,14 +699,20 @@ def parse_args():
     )
 
     parser.add_argument(
-        "--output-dir",
+        "--run-dir",
         type=Path,
         default=None,
         help=(
-            "Parent directory for training artifacts. Defaults to "
-            "runs/tabular/training for tabular algorithms and "
-            "runs/dnn/training for DNN algorithms without a dataset; "
-            "dataset bundles use runs/<backend>/<dataset>/training."
+            "Exact directory for this run. Without --resume or "
+            "--overwrite, a new run directory is allocated automatically."
+        ),
+    )
+    parser.add_argument(
+        "--run-name",
+        default=None,
+        help=(
+            "Human-readable label appended to an automatically allocated "
+            "run directory."
         ),
     )
     parser.add_argument(
@@ -784,13 +734,22 @@ def parse_args():
         ),
     )
 
-    parser.add_argument(
+    run_action_group = parser.add_mutually_exclusive_group()
+    run_action_group.add_argument(
         "--resume",
         action="store_true",
         help=(
-            "Restore the full training_state.pt state for this run, "
+            "Restore the full training_state.pt state from --run-dir, "
             "including model, optimizer, sampler, RNG, counters, "
             "pending metrics, and validation state."
+        ),
+    )
+    run_action_group.add_argument(
+        "--overwrite",
+        action="store_true",
+        help=(
+            "Delete this run's artifacts and restart it. Requires an "
+            "existing --run-dir."
         ),
     )
 
@@ -1215,20 +1174,6 @@ def parse_args():
             argv,
         )
     )
-
-    if (
-        args.output_dir is None
-        and args.experiment_name is None
-        and (
-            args.dataset is None
-            or not dataset_bundle_dir_for_reference(
-                args.dataset
-            ).is_dir()
-        )
-    ):
-        args.output_dir = default_output_dir(
-            args.algorithm
-        )
 
     return args
 
@@ -2327,7 +2272,18 @@ def training_state_metadata(
     task_batch_size: int,
     rollout_group_size: int,
 ) -> dict:
+    run_dir = getattr(args, "run_dir", None)
     return {
+        "run_id": (
+            None
+            if run_dir is None
+            else run_dir.name.split("__", 1)[0]
+        ),
+        "phase": getattr(
+            args,
+            "run_phase",
+            TRAINING_PHASE,
+        ),
         "algorithm": args.algorithm,
         "agent_hyperparameters": dict(
             agent_hyperparameters
@@ -2496,205 +2452,113 @@ def existing_training_output_paths(
     ]
 
 
-def training_summary_is_complete(
-    path: Path,
-) -> bool:
-    if not path.exists():
-        return False
-
-    try:
-        with path.open() as file:
-            summary = json.load(file)
-    except (OSError, json.JSONDecodeError):
-        return False
-
-    if not isinstance(summary, dict):
-        return False
-
-    status = summary.get("status")
-    if status in {
-        "completed",
-        "early_stopped",
-    }:
-        return True
-
-    if status in {
-        "running",
-        "interrupted",
-    }:
-        return False
-
-    if status is not None:
-        return False
-
-    if summary.get("stopped_early") is True:
-        return True
-
-    completed = summary.get(
-        "task_selection_passes_completed",
-        summary.get("dataset_epochs_completed"),
+def training_output_paths(
+    run_dir: Path,
+    algorithm: str,
+) -> list[Path]:
+    checkpoint_suffix = (
+        ".pkl"
+        if algorithm in TABULAR_ALGORITHMS
+        else ".pt"
     )
-    requested = summary.get(
-        "task_selection_passes_requested",
-        summary.get("dataset_epochs_requested"),
-    )
-    if completed is None or requested is None:
-        return False
-
-    try:
-        return int(completed) >= int(requested)
-    except (TypeError, ValueError):
-        return False
-
-
-def prompt_existing_training_action(
-    existing_paths,
-    *,
-    training_summary_path: Path,
-    training_state_path: Path,
-    interactive: bool | None = None,
-    input_fn=input,
-    output_stream=None,
-) -> str:
-    existing_paths = list(existing_paths)
-    if not existing_paths:
-        return "new"
-
-    if output_stream is None:
-        output_stream = sys.stderr
-
-    if interactive is None:
-        interactive = sys.stdin.isatty()
-
-    if not interactive:
-        raise RuntimeError(
-            "Existing training outputs were found. Rerun with "
-            "--resume or use an interactive terminal to choose "
-            "resume or override."
-        )
-
-    complete = training_summary_is_complete(
-        training_summary_path
-    )
-
-    print(
-        "Existing complete training outputs were found:"
-        if complete
-        else "Existing incomplete training outputs were found:",
-        file=output_stream,
-    )
-    for path in existing_paths:
-        print(f"  - {path}", file=output_stream)
-
-    if complete:
-        response = input_fn(
-            "Choose resume or override [resume/override]: "
-        )
-        normalized = response.strip().lower()
-        if normalized in {"resume", "r"}:
-            return "resume"
-        if normalized in {"override", "o"}:
-            return "override"
-        raise RuntimeError(
-            "Training run cancelled; existing outputs were left "
-            "unchanged."
-        )
-
-    if not training_state_path.exists():
-        print(
-            "No training_state.pt is available, so this run cannot "
-            "be resumed.",
-            file=output_stream,
-        )
-        response = input_fn(
-            "Type OVERRIDE to start fresh: "
-        )
-        if response != "OVERRIDE":
-            raise RuntimeError(
-                "Training run cancelled; existing outputs were left "
-                "unchanged."
-            )
-        return "override"
-
-    response = input_fn(
-        "Choose resume or override [resume/override]: "
-    )
-    normalized = response.strip().lower()
-    if normalized in {"resume", "r"}:
-        return "resume"
-    if normalized in {"override", "o"}:
-        return "override"
-    raise RuntimeError(
-        "Training run cancelled; existing outputs were left "
-        "unchanged."
-    )
-
-
-def confirm_overwrite_existing_training_output(
-    existing_paths,
-    *,
-    interactive: bool | None = None,
-    input_fn=input,
-    output_stream=None,
-) -> None:
-    existing_paths = list(
-        existing_paths
-    )
-
-    if not existing_paths:
-        return
-
-    if output_stream is None:
-        output_stream = sys.stderr
-
-    print(
-        "WARNING: existing training outputs were found and this "
-        "run was not started with --resume.",
-        file=output_stream,
-    )
-    print(
-        "Starting fresh will delete or overwrite:",
-        file=output_stream,
-    )
-
-    for path in existing_paths:
-        print(
-            f"  - {path}",
-            file=output_stream,
-        )
-
-    print(
-        "Use --resume to continue from training_state.pt instead.",
-        file=output_stream,
-    )
-
-    if interactive is None:
-        interactive = sys.stdin.isatty()
-
-    if not interactive:
-        raise RuntimeError(
-            "Refusing to overwrite existing training outputs without "
-            "interactive confirmation."
-        )
-
-    response = input_fn(
-        "Type OVERWRITE to delete/overwrite these files and start "
-        "fresh: "
-    )
-
-    if response != "OVERWRITE":
-        raise RuntimeError(
-            "Aborted fresh training run; existing outputs were left "
-            "unchanged."
-        )
+    return [
+        run_dir / "run.json",
+        run_dir / "metrics.csv",
+        run_dir / "validation_metrics.csv",
+        run_dir / "training_state.pt",
+        run_dir / f"checkpoint{checkpoint_suffix}",
+        run_dir / "best_checkpoint.pt",
+        run_dir / "training_summary.json",
+    ]
 
 
 def remove_existing_training_output(
-    existing_paths,
+    run_dir: Path,
+    algorithm: str,
 ) -> None:
-    for path in existing_paths:
-        if path.exists():
+    for path in training_output_paths(run_dir, algorithm):
+        if path.exists() and path.is_file():
             path.unlink()
+
+
+def resolve_training_run_directory(
+    args,
+    *,
+    phase: str,
+) -> Path:
+    if args.resume and args.run_dir is None:
+        raise RuntimeError(
+            "--resume requires --run-dir so the exact run can be "
+            "identified."
+        )
+
+    if args.overwrite and args.run_dir is None:
+        raise RuntimeError(
+            "--overwrite requires --run-dir so the exact run can be "
+            "identified."
+        )
+
+    if args.run_dir is None:
+        if args.resume or args.overwrite:
+            raise RuntimeError(
+                "A new run is created by default; --resume and "
+                "--overwrite require --run-dir."
+            )
+
+        experiment_root = args.experiment_root
+        if experiment_root is None:
+            experiment_root = (
+                DEFAULT_TABULAR_OUTPUT_ROOT
+                if args.algorithm in TABULAR_ALGORITHMS
+                else DEFAULT_EXPERIMENT_OUTPUT_ROOT
+            )
+        parent = default_experiment_run_parent_dir(
+            experiment_name=args.experiment_name,
+            dataset_path=args.dataset,
+            algorithm=args.algorithm,
+            network_architecture=args.network_architecture,
+            residual_layers=args.residual_layers,
+            phase=phase,
+            experiment_root=experiment_root,
+        )
+        return create_run_directory(
+            parent,
+            run_name=args.run_name,
+        )
+
+    run_dir = args.run_dir.expanduser().resolve()
+    if args.resume:
+        if not run_dir.is_dir():
+            raise RuntimeError(
+                f"Cannot resume missing run directory: {run_dir}"
+            )
+        manifest = load_run_manifest(run_dir)
+        stored_phase = manifest.get("phase")
+        if stored_phase != phase:
+            raise RuntimeError(
+                f"Run phase {stored_phase!r} does not match requested "
+                f"phase {phase!r} for {run_dir}."
+            )
+        return run_dir
+
+    if run_dir.exists() and not args.overwrite:
+        raise RuntimeError(
+            f"Run directory already exists: {run_dir}. Use --resume "
+            "to continue it or --overwrite to replace it."
+        )
+
+    if run_dir.exists() and not run_dir.is_dir():
+        raise RuntimeError(
+            f"Run path is not a directory: {run_dir}"
+        )
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    if args.overwrite:
+        remove_existing_training_output(
+            run_dir,
+            args.algorithm,
+        )
+    return run_dir
 
 
 def optional_metadata_path(
@@ -4217,63 +4081,34 @@ def main():
             "neural agents."
         )
 
-    if args.output_dir is None:
-        args.output_dir = default_experiment_output_dir(
-            experiment_name=args.experiment_name,
-            dataset_path=args.dataset,
-            algorithm=args.algorithm,
-            experiment_root=args.experiment_root,
-        )
-
-    preflight_run_dir = (
-        args.output_dir
-        / output_algorithm_name(
-            args.algorithm,
-            args.network_architecture,
-            args.residual_layers,
-        )
-    )
-    preflight_training_state_path = (
-        preflight_run_dir / "training_state.pt"
-    )
-    preflight_training_summary_path = (
-        preflight_run_dir / "training_summary.json"
-    )
-    preflight_checkpoint_suffix = (
-        ".pkl"
-        if args.algorithm in TABULAR_ALGORITHMS
-        else ".pt"
-    )
-    preflight_output_paths = [
-        preflight_run_dir / "metrics.csv",
-        preflight_run_dir / "validation_metrics.csv",
-        preflight_training_state_path,
-        preflight_run_dir
-        / f"checkpoint{preflight_checkpoint_suffix}",
-        preflight_run_dir / "best_checkpoint.pt",
-        preflight_training_summary_path,
-    ]
-    preflight_existing_paths = (
-        existing_training_output_paths(
-            preflight_output_paths
-        )
-    )
-
-    if preflight_existing_paths and not args.resume:
-        existing_action = prompt_existing_training_action(
-            preflight_existing_paths,
-            training_summary_path=(
-                preflight_training_summary_path
-            ),
-            training_state_path=preflight_training_state_path,
-        )
-        if existing_action == "resume":
-            args.resume = True
-            best_config_overrides = None
-        else:
-            remove_existing_training_output(
-                preflight_existing_paths
+    if args.resume:
+        if args.run_dir is None:
+            raise RuntimeError(
+                "--resume requires --run-dir so the exact run can be "
+                "identified."
             )
+        run_manifest = load_run_manifest(
+            args.run_dir.expanduser().resolve()
+        )
+        phase = run_manifest.get("phase")
+        if phase not in {TRAINING_PHASE, FINETUNING_PHASE}:
+            raise RuntimeError(
+                f"Run manifest has unsupported phase {phase!r}."
+            )
+    else:
+        phase = (
+            FINETUNING_PHASE
+            if args.init_checkpoint is not None
+            else TRAINING_PHASE
+        )
+        run_manifest = None
+
+    run_dir = resolve_training_run_directory(
+        args,
+        phase=phase,
+    )
+    args.run_dir = run_dir
+    args.run_phase = phase
 
     if args.init_checkpoint is not None:
         args.init_checkpoint = (
@@ -4293,16 +4128,7 @@ def main():
     retroactive_resume_metadata = None
 
     if args.resume:
-        training_state_path = resolve_resume_training_state_path(
-            output_dir=args.output_dir,
-            algorithm=args.algorithm,
-            network_architecture=args.network_architecture,
-            residual_layers=args.residual_layers,
-            network_architecture_was_provided=(
-                "network_architecture"
-                in args.resume_metadata_cli_fields
-            ),
-        )
+        training_state_path = run_dir / "training_state.pt"
         resume_training_metadata = (
             load_training_state_metadata(
                 training_state_path
@@ -4463,8 +4289,6 @@ def main():
             agent.train_frequency,
         )
 
-    run_dir = preflight_run_dir
-
     tensorboard_writer = create_tensorboard_writer(
         args,
         run_dir,
@@ -4488,8 +4312,7 @@ def main():
 
     checkpoint_suffix = (
         ".pkl"
-        if args.algorithm
-        in TABULAR_ALGORITHMS
+        if args.algorithm in TABULAR_ALGORITHMS
         else ".pt"
     )
 
@@ -4498,23 +4321,56 @@ def main():
         / f"checkpoint{checkpoint_suffix}"
     )
 
-    existing_output_paths = existing_training_output_paths(
-        [
-            metrics_path,
-            validation_metrics_path,
-            training_state_path,
-            checkpoint_path,
-            best_checkpoint_path,
-            training_summary_path,
-        ]
-    )
-
-    if existing_output_paths and not args.resume:
-        confirm_overwrite_existing_training_output(
-            existing_output_paths
-        )
-        remove_existing_training_output(
-            existing_output_paths
+    if run_manifest is not None:
+        stored_algorithm = run_manifest.get("algorithm")
+        if stored_algorithm != args.algorithm:
+            raise RuntimeError(
+                f"Run algorithm {stored_algorithm!r} does not match "
+                f"requested algorithm {args.algorithm!r}."
+            )
+    else:
+        run_manifest = {
+            "schema_version": 1,
+            "run_id": run_dir.name.split("__", 1)[0],
+            "run_name": (
+                None
+                if "__" not in run_dir.name
+                else run_dir.name.split("__", 1)[1]
+            ),
+            "phase": phase,
+            "dataset": {
+                "name": (
+                    args.dataset_bundle_name
+                    or args.dataset.parent.name
+                ),
+                "path": str(args.dataset),
+            },
+            "algorithm": args.algorithm,
+            "model_variant": model_variant_name(
+                args.algorithm,
+                args.network_architecture,
+                args.residual_layers,
+            ),
+            "network_architecture": args.network_architecture,
+            "residual_layers": args.residual_layers,
+            "initialization": {
+                "mode": (
+                    "checkpoint"
+                    if args.init_checkpoint is not None
+                    else "fresh"
+                ),
+                "parent_checkpoint": (
+                    None
+                    if args.init_checkpoint is None
+                    else str(args.init_checkpoint)
+                ),
+            },
+            "seed": args.seed,
+            "status": "running",
+        }
+        write_run_manifest(
+            run_dir,
+            run_manifest,
         )
 
     validation_envs = {}
@@ -4806,6 +4662,8 @@ def main():
         completed_passes = completed_training_passes()
         summary = {
             "status": status,
+            "run_id": run_dir.name.split("__", 1)[0],
+            "phase": phase,
             "algorithm": args.algorithm,
             "initial_checkpoint": (
                 None
@@ -4817,6 +4675,11 @@ def main():
             "rollout_group_size": rollout_group_size,
             "network_architecture": args.network_architecture,
             "residual_layers": args.residual_layers,
+            "model_variant": model_variant_name(
+                args.algorithm,
+                args.network_architecture,
+                args.residual_layers,
+            ),
             "task_selection_passes_requested": task_selection_pass_budget,
             "task_selection_passes_completed": completed_passes,
             "dataset_epochs_requested": task_selection_pass_budget,
@@ -5933,6 +5796,22 @@ def main():
     write_training_summary(
         training_summary_path,
         summary,
+    )
+
+    run_manifest["status"] = summary["status"]
+    run_manifest["artifacts"] = {
+        "checkpoint": str(checkpoint_path),
+        "best_checkpoint": (
+            None
+            if best_validation is None
+            else str(best_checkpoint_path)
+        ),
+        "training_state": str(training_state_path),
+        "training_summary": str(training_summary_path),
+    }
+    write_run_manifest(
+        run_dir,
+        run_manifest,
     )
 
     print(
