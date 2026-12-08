@@ -69,6 +69,26 @@ def test_apply_migration_moves_artifacts_and_writes_manifest(tmp_path):
     assert manifest["migration"]["source_path"] == str(source)
 
 
+def test_plan_migration_classifies_checkpoint_initialization_as_finetuning(
+    tmp_path,
+):
+    runs_root = tmp_path / "runs"
+    source = write_legacy_dnn_run(runs_root)
+    summary = json.loads(
+        (source / "training_summary.json").read_text()
+    )
+    summary["initial_checkpoint"] = "runs/dnn/v2/training/ppo/best_checkpoint.pt"
+    (source / "training_summary.json").write_text(json.dumps(summary))
+
+    plan = plan_migration(runs_root)[0]
+
+    assert plan.manifest["phase"] == "finetuning"
+    assert plan.manifest["initialization"] == {
+        "mode": "checkpoint",
+        "parent_checkpoint": summary["initial_checkpoint"],
+    }
+
+
 def test_tabular_migration_requires_dataset_identity(tmp_path):
     source = tmp_path / "runs" / "tabular" / "training" / "q_learning"
     source.mkdir(parents=True)

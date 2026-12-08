@@ -209,12 +209,17 @@ def plan_migration(
     plans = []
     for backend_root, source_dir in discover_legacy_run_directories(runs_root):
         algorithm = _source_algorithm(source_dir)
-        phase, dataset_name = _source_phase_and_dataset(
+        legacy_phase, dataset_name = _source_phase_and_dataset(
             source_dir,
             backend_root=backend_root,
             tabular_dataset_name=tabular_dataset_name,
         )
         summary = _training_summary(source_dir)
+        phase = (
+            FINETUNING_PHASE
+            if summary.get("initial_checkpoint")
+            else legacy_phase
+        )
         architecture, residual_layers, variant = _model_configuration(
             algorithm,
             summary,
@@ -244,7 +249,16 @@ def plan_migration(
                     "model_variant": variant,
                     "network_architecture": architecture,
                     "residual_layers": residual_layers,
-                    "initialization": "unknown",
+                    "initialization": (
+                        {
+                            "mode": "checkpoint",
+                            "parent_checkpoint": summary[
+                                "initial_checkpoint"
+                            ],
+                        }
+                        if summary.get("initial_checkpoint")
+                        else {"mode": "unknown", "parent_checkpoint": None}
+                    ),
                     "status": _status(summary),
                     "migration": {
                         "source_path": str(source_dir),
