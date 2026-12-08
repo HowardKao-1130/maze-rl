@@ -2207,6 +2207,34 @@ def test_train_experiment_run_parent_uses_dataset_metadata(
     )
 
 
+def test_train_run_parent_preserves_descriptive_dataset_name_without_experiment(
+    tmp_path,
+):
+    dataset_dir = tmp_path / "v4_handcrafted_mixed_es"
+    dataset_dir.mkdir()
+    dataset_path = dataset_dir / "train.npz"
+    dataset_path.write_bytes(b"")
+    (dataset_dir / "metadata.json").write_text(
+        json.dumps({"split_mode": "mixed-family-es"})
+    )
+
+    assert default_experiment_run_parent_dir(
+        experiment_name=None,
+        dataset_path=dataset_path,
+        algorithm="a2c",
+        network_architecture="baseline",
+        residual_layers=2,
+        phase=TRAINING_PHASE,
+        experiment_root=tmp_path / "runs",
+    ) == (
+        tmp_path
+        / "runs"
+        / "v4_handcrafted_mixed_es"
+        / "training"
+        / "a2c"
+        / "cnn-baseline"
+    )
+
 def test_load_best_config_overrides_reads_algorithm_index(tmp_path):
     config_path = tmp_path / "best_config.json"
     config_path.write_text(

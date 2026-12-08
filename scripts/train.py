@@ -293,7 +293,7 @@ def apply_default_best_config(args) -> None:
 
 def default_experiment_run_parent_dir(
     *,
-    experiment_name: str,
+    experiment_name: str | None,
     dataset_path: Path,
     algorithm: str,
     network_architecture: str,
@@ -308,12 +308,18 @@ def default_experiment_run_parent_dir(
             else DEFAULT_EXPERIMENT_OUTPUT_ROOT
         )
 
-    return run_parent_directory(
-        runs_root=experiment_root,
-        dataset_name=experiment_dataset_name_for_path(
+    dataset_name = (
+        experiment_dataset_name_for_path(
             experiment_name,
             dataset_path,
-        ),
+        )
+        if experiment_name is not None
+        else dataset_path.parent.name
+    )
+
+    return run_parent_directory(
+        runs_root=experiment_root,
+        dataset_name=dataset_name,
         phase=phase,
         algorithm=algorithm,
         model_variant=model_variant_name(
