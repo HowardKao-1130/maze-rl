@@ -89,3 +89,27 @@ A development split whose families also occur in training, but whose exact
 tasks and augmentation groups are held out from training. It may be used for
 checkpoint selection and early stopping, but it is not evidence of
 generalization to unseen layouts.
+
+**Dataset**:
+An immutable bundle of named splits and metadata, identified by its `vN` or
+descriptive dataset name. Dataset identity is independent of model and run
+identity.
+
+**Training Phase**:
+Fresh model training from architecture initialization, stored under the
+`training` phase.
+
+**Fine-Tuning Phase**:
+New training initialized from a checkpoint, stored under the `finetuning`
+phase. Fine-tuning is a new run and does not modify its source run.
+
+**Model Variant**:
+The architecture identity within an algorithm, such as `cnn-baseline` or
+`cnn-residual-l4`. Future recurrent, GNN, or memory experiments should add
+explicit variants here rather than overload an existing variant name.
+
+**Run**:
+One concrete invocation with its own directory and `run.json` manifest. A run
+records its dataset, phase, algorithm, model variant, initialization source,
+status, and artifacts. `vN` names datasets; it does not name training runs or
+fine-tuning lineages.

@@ -395,13 +395,19 @@ def discover_validation_metric_artifacts(
 
     for metrics_path in sorted(
         trials_dir.glob(
-            "trial_*/*/validation_metrics.csv"
+            "trial_*/*/*/run/validation_metrics.csv"
         )
     ):
+        # Canonical tuning runs are trial/algorithm/model-variant/run.
+        # Requiring this shape keeps old flat trial directories outside the
+        # runtime discovery contract; migrate them before summarizing.
+        relative_parts = metrics_path.relative_to(trials_dir).parts
+        if len(relative_parts) != 5:
+            continue
         trial_number = trial_number_from_path(
-            metrics_path.parents[1]
+            metrics_path.parents[3]
         )
-        algorithm = metrics_path.parent.name
+        algorithm = metrics_path.parents[2].name
 
         if (
             trial_number is None

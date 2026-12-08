@@ -14,6 +14,7 @@ if str(REPO_ROOT) not in sys.path:
     )
 
 from scripts.experiment_naming import DEFAULT_EXPERIMENT_OUTPUT_ROOT
+from scripts.run_layout import latest_complete_run_for_algorithm
 
 
 EVENT_FILE_PREFIX = "events.out.tfevents."
@@ -21,14 +22,20 @@ EVENT_FILE_PREFIX = "events.out.tfevents."
 
 def default_tensorboard_dir(
     algorithm: str,
-    runs_dir: Path | None = None,
+    run_dir: Path | None = None,
 ) -> Path:
-    root = (
-        DEFAULT_EXPERIMENT_OUTPUT_ROOT / "training"
-        if runs_dir is None
-        else runs_dir
+    if run_dir is not None:
+        return run_dir / "tensorboard"
+
+    selected = latest_complete_run_for_algorithm(
+        DEFAULT_EXPERIMENT_OUTPUT_ROOT,
+        algorithm=algorithm,
     )
-    return root / algorithm / "tensorboard"
+    if selected is None:
+        raise FileNotFoundError(
+            f"No complete {algorithm} training run is available."
+        )
+    return selected[0] / "tensorboard"
 
 
 def tensorboard_event_files(
@@ -129,9 +136,10 @@ def parse_args():
     )
 
     parser.add_argument(
-        "--runs-dir",
+        "--run-dir",
         type=Path,
         default=None,
+        help="Exact training run directory to inspect.",
     )
 
     parser.add_argument(
@@ -140,7 +148,7 @@ def parse_args():
         default=None,
         help=(
             "TensorBoard directory to inspect. Defaults to "
-            "runs/dnn/training/<algorithm>/tensorboard."
+            "the latest complete training run for <algorithm>."
         ),
     )
 
@@ -184,7 +192,7 @@ def main() -> None:
         if args.logdir is not None
         else default_tensorboard_dir(
             args.algorithm,
-            args.runs_dir,
+            args.run_dir,
         )
     )
 

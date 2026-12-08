@@ -49,9 +49,13 @@ from scripts.experiment_naming import (
     DEFAULT_DNN_TUNING_OUTPUT_ROOT,
     DEFAULT_EXPERIMENT_OUTPUT_ROOT,
     DEFAULT_TABULAR_OUTPUT_ROOT,
-    dataset_run_output_dir,
 )
 from scripts.dataset_paths import dataset_bundle_dir_for_reference
+from scripts.run_layout import (
+    TRAINING_PHASE,
+    latest_complete_run,
+    latest_complete_run_for_algorithm,
+)
 
 
 TABULAR_ALGORITHMS = {
@@ -77,30 +81,34 @@ def default_checkpoint_path(
             if algorithm in TABULAR_ALGORITHMS
             else DEFAULT_EXPERIMENT_OUTPUT_ROOT
         )
-        checkpoint_dir = dataset_run_output_dir(
+        selected = latest_complete_run(
             backend_root,
-            dataset_dir.name,
-            "training",
+            dataset_name=dataset_dir.name,
+            phase=TRAINING_PHASE,
+            algorithm=algorithm,
         )
-        if algorithm in TABULAR_ALGORITHMS:
-            return checkpoint_dir / algorithm / "checkpoint.pkl"
+        if selected is None:
+            raise FileNotFoundError(
+                f"No complete {algorithm} training run was found for "
+                f"dataset {dataset_dir.name}."
+            )
+        return selected[2]
 
-        return checkpoint_dir / algorithm / "checkpoint.pt"
-
-    if algorithm in TABULAR_ALGORITHMS:
-        return (
-            DEFAULT_TABULAR_OUTPUT_ROOT
-        / "training"
-            / algorithm
-            / "checkpoint.pkl"
-        )
-
-    return (
-        DEFAULT_EXPERIMENT_OUTPUT_ROOT
-        / "training"
-        / algorithm
-        / "checkpoint.pt"
+    backend_root = (
+        DEFAULT_TABULAR_OUTPUT_ROOT
+        if algorithm in TABULAR_ALGORITHMS
+        else DEFAULT_EXPERIMENT_OUTPUT_ROOT
     )
+    selected = latest_complete_run_for_algorithm(
+        backend_root,
+        algorithm=algorithm,
+    )
+    if selected is None:
+        raise FileNotFoundError(
+            f"No complete {algorithm} training run was found under "
+            f"{backend_root}."
+        )
+    return selected[2]
 
 
 def default_rollout_animation_output_dir(
@@ -273,11 +281,8 @@ def parse_args():
         type=Path,
         default=None,
         help=(
-            "Checkpoint path. Defaults to "
-            "runs/tabular/training/<algorithm>/checkpoint.pkl for tabular "
-            "agents and "
-            "runs/dnn/training/<algorithm>/"
-            "checkpoint.pt for neural agents."
+            "Checkpoint path. Without one, select the latest complete "
+            "manifest-backed training run for the algorithm (or dataset)."
         ),
     )
 

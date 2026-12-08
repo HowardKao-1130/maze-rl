@@ -74,11 +74,14 @@ Extract the archive, keep a checkout of this repository for the training
 scripts, and pass the extracted dataset and checkpoint paths:
 
 ```bash
-python scripts/train_dnn.py \
+python scripts/train.py \
   --algo ppo \
   --dataset /path/to/maze-rl-artifacts-v3/datasets/<dataset> \
   --init-checkpoint /path/to/maze-rl-artifacts-v3/models/<dataset>/ppo/best_checkpoint.pt
 ```
+
+The fine-tuning invocation creates a new run under the target dataset's
+`finetuning` phase. It never overwrites the source training run.
 
 The checkpoint and target dataset must have compatible maze dimensions, action
 counts, and encoder settings. The release manifest records the source commit,

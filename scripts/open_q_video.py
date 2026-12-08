@@ -13,19 +13,15 @@ if str(REPO_ROOT) not in sys.path:
         str(REPO_ROOT),
     )
 
-from scripts.experiment_naming import DEFAULT_TABULAR_OUTPUT_ROOT
-
-
 def q_video_path(
     algorithm: str,
     task_index: int,
-    runs_dir: Path,
+    run_dir: Path,
 ) -> Path:
     task_name = f"task_{task_index:05d}"
 
     return (
-        runs_dir
-        / algorithm
+        run_dir
         / "q_value_plots"
         / task_name
         / f"{task_name}_q_values.mp4"
@@ -48,9 +44,10 @@ def parse_args() -> argparse.Namespace:
         required=True,
     )
     parser.add_argument(
-        "--runs-dir",
+        "--run-dir",
         type=Path,
-        default=DEFAULT_TABULAR_OUTPUT_ROOT / "training",
+        default=None,
+        help="Exact tabular training run directory.",
     )
     parser.add_argument(
         "--video",
@@ -58,7 +55,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help=(
             "Explicit MP4 path. Overrides --algo, "
-            "--task-index, and --runs-dir."
+            "--task-index, and --run-dir."
         ),
     )
 
@@ -85,13 +82,17 @@ def open_path(path: Path) -> None:
 
 def main() -> None:
     args = parse_args()
+    if args.video is None and args.run_dir is None:
+        raise SystemExit(
+            "Pass --run-dir when --video is not provided."
+        )
     path = (
         args.video
         if args.video is not None
         else q_video_path(
             algorithm=args.algorithm,
             task_index=args.task_index,
-            runs_dir=args.runs_dir,
+            run_dir=args.run_dir,
         )
     )
 

@@ -1605,7 +1605,13 @@ def test_tuning_trial_run_dir_uses_shared_algorithm_directory(
             "network_architecture": "residual",
             "residual_layers": 4,
         },
-    ) == tmp_path / "trial_001" / "ppo"
+    ) == (
+        tmp_path
+        / "trial_001"
+        / "ppo"
+        / "cnn-residual-l4"
+        / "run"
+    )
 
 
 def test_training_command_can_opt_out_of_all_validation_tasks(
@@ -1706,7 +1712,13 @@ def test_training_command_keeps_plots_when_requested(tmp_path):
 def test_training_command_can_request_resume_when_state_exists(
     tmp_path,
 ):
-    state_dir = tmp_path / "trial" / "ppo"
+    state_dir = (
+        tmp_path
+        / "trial"
+        / "ppo"
+        / "cnn-baseline"
+        / "run"
+    )
     state_dir.mkdir(
         parents=True,
     )
@@ -1739,6 +1751,9 @@ def test_training_command_can_request_resume_when_state_exists(
     )
 
     assert "--resume" in command
+    assert command[
+        command.index("--run-dir") + 1
+    ] == str(state_dir)
 
 
 def test_training_command_skips_resume_without_state(
@@ -2125,6 +2140,21 @@ def write_fake_validation_artifacts(
     stopped_early=False,
     status=None,
 ):
+    legacy_dir = run_dir
+    if (
+        run_dir.name in {"dqn", "reinforce", "a2c", "ppo", "grpo"}
+        and run_dir.parent.name.startswith("trial_")
+    ):
+        run_dir = run_dir / "cnn-baseline" / "run"
+
+    def mirror_artifacts_to_legacy_path():
+        if run_dir == legacy_dir:
+            return
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        for artifact in run_dir.iterdir():
+            if artifact.is_file():
+                (legacy_dir / artifact.name).symlink_to(artifact)
+
     if train_greedy_score is None:
         train_greedy_score = validation_score
 
@@ -2223,6 +2253,7 @@ def write_fake_validation_artifacts(
                     training_summary
                 )
             )
+        mirror_artifacts_to_legacy_path()
         return
 
     (
@@ -2251,6 +2282,7 @@ def write_fake_validation_artifacts(
                     training_summary
                 )
             )
+        mirror_artifacts_to_legacy_path()
         return
 
     figure, axis = plt.subplots(
@@ -2277,6 +2309,8 @@ def write_fake_validation_artifacts(
                 training_summary
             )
         )
+
+    mirror_artifacts_to_legacy_path()
 
 
 def test_summarize_tuning_writes_heatmap_trial_grids_and_parallel_coordinates(
@@ -3288,8 +3322,9 @@ def test_validation_metric_montage_uses_early_stop_dataset_epoch_limit(
         same_layout_score=0.03,
         training_score=0.04,
     )
+    canonical_run_dir = run_dir / "cnn-baseline" / "run"
     (
-        run_dir / "training_summary.json"
+        canonical_run_dir / "training_summary.json"
     ).write_text(
         json.dumps(
             {

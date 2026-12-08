@@ -216,19 +216,46 @@ def test_discover_available_agents_uses_completed_tier_checkpoints(
         / "dnn"
         / "v1_dataset_2000x200x200_t5_seed42"
         / "training"
+        / "dqn"
+        / "cnn-baseline"
+        / "run-20261208-000001"
     )
-    complete_dir = training_root / "dqn"
+    complete_dir = training_root
     complete_dir.mkdir(parents=True)
     (complete_dir / "best_checkpoint.pt").touch()
-    (complete_dir / "training_summary.json").write_text(
-        json.dumps({"status": "early_stopped"})
+    (complete_dir / "run.json").write_text(
+        json.dumps(
+            {
+                "status": "early_stopped",
+                "phase": "training",
+                "algorithm": "dqn",
+                "model_variant": "cnn-baseline",
+            }
+        )
     )
 
     running_dir = training_root / "ppo"
+    running_dir = (
+        tmp_path
+        / "runs"
+        / "dnn"
+        / "v1_dataset_2000x200x200_t5_seed42"
+        / "training"
+        / "ppo"
+        / "cnn-baseline"
+        / "run-20261208-000002"
+    )
     running_dir.mkdir(parents=True)
     (running_dir / "best_checkpoint.pt").touch()
-    (running_dir / "training_summary.json").write_text(
-        json.dumps({"status": "running"})
+    (running_dir / "run.json").write_text(
+        json.dumps(
+            {
+                "status": "running",
+                "phase": "training",
+                "algorithm": "ppo",
+                "model_variant": "cnn-baseline",
+            }
+        )
     )
 
     agents = discover_available_agents(tmp_path)
@@ -248,12 +275,26 @@ def test_discover_available_agents_prefers_latest_completed_generation(
         ),
     ):
         training_root = (
-            tmp_path / "runs" / "dnn" / dataset_name / "training" / "dqn"
+            tmp_path
+            / "runs"
+            / "dnn"
+            / dataset_name
+            / "training"
+            / "dqn"
+            / "cnn-baseline"
+            / "run-20261208-000001"
         )
         training_root.mkdir(parents=True)
         (training_root / "best_checkpoint.pt").touch()
-        (training_root / "training_summary.json").write_text(
-            json.dumps({"status": status})
+        (training_root / "run.json").write_text(
+            json.dumps(
+                {
+                    "status": status,
+                    "phase": "training",
+                    "algorithm": "dqn",
+                    "model_variant": "cnn-baseline",
+                }
+            )
         )
 
     agents = discover_available_agents(tmp_path)
@@ -277,11 +318,20 @@ def test_discover_available_agents_lists_all_versions_for_algorithm(
             / dataset_name
             / "training"
             / "ppo"
+            / "cnn-baseline"
+            / "run-20261208-000001"
         )
         training_root.mkdir(parents=True)
         (training_root / "best_checkpoint.pt").touch()
-        (training_root / "training_summary.json").write_text(
-            json.dumps({"status": "early_stopped"})
+        (training_root / "run.json").write_text(
+            json.dumps(
+                {
+                    "status": "early_stopped",
+                    "phase": "training",
+                    "algorithm": "ppo",
+                    "model_variant": "cnn-baseline",
+                }
+            )
         )
 
     agents = discover_available_agents(tmp_path, algorithm="ppo")

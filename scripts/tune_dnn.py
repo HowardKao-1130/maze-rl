@@ -35,6 +35,7 @@ from scripts.train import (
     NEURAL_ALGORITHMS,
     NEURAL_HYPERPARAMETERS,
 )
+from scripts.run_layout import model_variant_name
 from scripts.experiment_naming import (
     DEFAULT_DATA_OUTPUT_ROOT,
     DEFAULT_DNN_TUNING_OUTPUT_ROOT,
@@ -1333,8 +1334,28 @@ def tuning_trial_run_dir(
     algorithm: str,
     hyperparameters: dict[str, Any],
 ) -> Path:
-    del hyperparameters
-    return trial_dir / algorithm
+    network_architecture = str(
+        hyperparameters.get(
+            "network_architecture",
+            "baseline",
+        )
+    )
+    residual_layers = int(
+        hyperparameters.get(
+            "residual_layers",
+            DEFAULT_RESIDUAL_LAYERS,
+        )
+    )
+    return (
+        trial_dir
+        / algorithm
+        / model_variant_name(
+            algorithm,
+            network_architecture,
+            residual_layers,
+        )
+        / "run"
+    )
 
 
 def tuning_trial_artifacts_exist(
@@ -1660,6 +1681,11 @@ def build_training_command(
     trial_seed: int,
     hyperparameters: dict[str, float | int | str],
 ) -> list[str]:
+    run_dir = tuning_trial_run_dir(
+        trial_dir,
+        args.algorithm,
+        hyperparameters,
+    )
     command = [
         sys.executable,
         str(TRAIN_SCRIPT),
@@ -1675,8 +1701,8 @@ def build_training_command(
         str(args.validation_dataset),
         "--seed",
         str(trial_seed),
-        "--output-dir",
-        str(trial_dir),
+        "--run-dir",
+        str(run_dir),
         "--q-snapshot-count",
         str(args.q_snapshot_count),
     ]

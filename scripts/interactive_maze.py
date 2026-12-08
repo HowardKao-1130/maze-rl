@@ -35,6 +35,11 @@ from scripts.evaluate import (
     create_agent,
     load_checkpoint,
 )
+from scripts.run_layout import (
+    TRAINING_PHASE,
+    iter_run_directories,
+    run_checkpoint_path,
+)
 
 
 TARGET_ALGORITHMS = ("a2c", "dqn", "grpo", "ppo", "reinforce")
@@ -83,6 +88,7 @@ class AvailableAgent:
     algorithm: str
     tier: str
     checkpoint: Path
+    model_variant: str = "unknown"
 
     @property
     def version(self) -> str:
@@ -158,18 +164,22 @@ def discover_available_agents(
     algorithm. With a filter, every completed version of that algorithm is
     returned. Incomplete training runs are ignored.
     """
-    candidates: list[tuple[str, str, str, Path]] = []
+    candidates: list[tuple[str, str, str, str, Path, Path]] = []
     runs_root = repo_root / "runs" / "dnn"
-    for training_root in sorted(runs_root.glob("*/training")):
-        dataset_name = training_root.parent.name
+    for dataset_root in sorted(runs_root.iterdir() if runs_root.is_dir() else []):
+        if not dataset_root.is_dir():
+            continue
+        dataset_name = dataset_root.name
         version = _dataset_version(dataset_name)
         if version is None:
             continue
 
-        for algorithm_root in sorted(training_root.iterdir()):
-            if not algorithm_root.is_dir():
-                continue
-            candidate_algorithm = algorithm_root.name
+        for run_dir, manifest in iter_run_directories(
+            runs_root,
+            dataset_name=dataset_name,
+            phase=TRAINING_PHASE,
+        ):
+            candidate_algorithm = manifest.get("algorithm")
             if candidate_algorithm not in TARGET_ALGORITHMS:
                 continue
             if (
@@ -177,46 +187,55 @@ def discover_available_agents(
                 and candidate_algorithm != algorithm
             ):
                 continue
-            checkpoint = algorithm_root / "best_checkpoint.pt"
-            summary_path = (
-                algorithm_root / "training_summary.json"
+            if manifest.get("status") not in {
+                "completed",
+                "early_stopped",
+            }:
+                continue
+            checkpoint = run_checkpoint_path(
+                run_dir,
+                candidate_algorithm,
             )
-            if not checkpoint.exists() or not summary_path.exists():
+            if not checkpoint.is_file():
                 continue
-
-            try:
-                summary = json.loads(
-                    summary_path.read_text()
-                )
-            except (OSError, json.JSONDecodeError):
-                continue
-
-            if summary.get("status") == "running":
-                continue
-
             candidates.append(
-                (candidate_algorithm, version, dataset_name, checkpoint)
+                (
+                    candidate_algorithm,
+                    version,
+                    dataset_name,
+                    str(manifest.get("model_variant", "unknown")),
+                    run_dir,
+                    checkpoint,
+                )
             )
 
     if algorithm is None:
-        latest_by_algorithm: dict[str, tuple[str, str, str, Path]] = {}
+        latest_by_algorithm: dict[
+            str,
+            tuple[str, str, str, str, Path, Path],
+        ] = {}
         for candidate in candidates:
-            candidate_algorithm, version, dataset_name, _ = candidate
+            candidate_algorithm, version, dataset_name, _, run_dir, _ = candidate
             current = latest_by_algorithm.get(candidate_algorithm)
-            if current is None or _version_sort_key(candidate) > _version_sort_key(
-                current
-            ):
+            if current is None or _version_sort_key(candidate) > _version_sort_key(current):
                 latest_by_algorithm[candidate_algorithm] = candidate
         candidates = list(latest_by_algorithm.values())
 
     duplicate_versions: dict[tuple[str, str], int] = {}
-    for candidate_algorithm, version, _dataset_name, _checkpoint in candidates:
+    for candidate_algorithm, version, _dataset_name, _variant, _run_dir, _checkpoint in candidates:
         key = (candidate_algorithm, version)
         duplicate_versions[key] = duplicate_versions.get(key, 0) + 1
 
     available_agents = []
     used_names: set[str] = set()
-    for candidate_algorithm, version, dataset_name, checkpoint in candidates:
+    for (
+        candidate_algorithm,
+        version,
+        dataset_name,
+        model_variant,
+        run_dir,
+        checkpoint,
+    ) in candidates:
         label = version
         if duplicate_versions[(candidate_algorithm, version)] > 1:
             label = f"{version}_{_dataset_descriptor(dataset_name, version)}"
@@ -233,6 +252,7 @@ def discover_available_agents(
                 algorithm=candidate_algorithm,
                 tier=name[len(candidate_algorithm) + 1 :],
                 checkpoint=checkpoint,
+                model_variant=model_variant,
             )
         )
 
@@ -255,10 +275,10 @@ def _dataset_version(dataset_name: str) -> str | None:
 
 
 def _version_sort_key(
-    candidate: tuple[str, str, str, Path],
-) -> tuple[int, str]:
-    _algorithm, version, dataset_name, _checkpoint = candidate
-    return int(version[1:]), dataset_name
+    candidate: tuple[str, str, str, str, Path, Path],
+) -> tuple[int, int, str]:
+    _algorithm, version, dataset_name, _variant, run_dir, _checkpoint = candidate
+    return int(version[1:]), run_dir.stat().st_mtime_ns, dataset_name
 
 
 def _version_label_sort_key(version: str) -> tuple[int, str]:

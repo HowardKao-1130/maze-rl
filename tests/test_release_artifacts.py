@@ -20,7 +20,14 @@ def write_dataset(root, name: str) -> None:
 
 
 def write_model(root, dataset_name: str, algorithm: str, *, complete: bool) -> None:
-    model = root / dataset_name / "training" / algorithm
+    model = (
+        root
+        / dataset_name
+        / "training"
+        / algorithm
+        / "cnn-baseline"
+        / "run-20261208-000001"
+    )
     model.mkdir(parents=True)
     (model / "best_checkpoint.pt").write_bytes(
         f"{algorithm}-checkpoint".encode()
@@ -31,6 +38,18 @@ def write_model(root, dataset_name: str, algorithm: str, *, complete: bool) -> N
                 "status": "completed" if complete else "running",
                 "algorithm": algorithm,
                 "best_validation": {"success_rate": 0.9},
+            }
+        )
+    )
+    (model / "run.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": "run-20261208-000001",
+                "phase": "training",
+                "algorithm": algorithm,
+                "model_variant": "cnn-baseline",
+                "status": "completed" if complete else "running",
             }
         )
     )

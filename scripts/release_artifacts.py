@@ -14,6 +14,11 @@ import subprocess
 import tarfile
 from typing import Any, Iterable
 
+from scripts.run_layout import (
+    TRAINING_PHASE,
+    latest_complete_run,
+)
+
 
 VERSION_PATTERN = re.compile(r"^(v\d+)(?:_|$)")
 COMPLETE_STATUSES = {"completed", "early_stopped"}
@@ -137,18 +142,20 @@ def discover_models(
 
     models: list[ModelArtifact] = []
     for dataset in datasets:
-        training_root = runs_root / dataset.name / "training"
-        if not training_root.is_dir():
-            continue
         for algorithm in DEFAULT_ALGORITHMS:
-            algorithm_root = training_root / algorithm
-            checkpoint_path = algorithm_root / "best_checkpoint.pt"
-            summary_path = algorithm_root / "training_summary.json"
-            if not checkpoint_path.is_file() or not summary_path.is_file():
+            selected = latest_complete_run(
+                runs_root,
+                dataset_name=dataset.name,
+                phase=TRAINING_PHASE,
+                algorithm=algorithm,
+            )
+            if selected is None:
+                continue
+            run_dir, manifest, checkpoint_path = selected
+            summary_path = run_dir / "training_summary.json"
+            if not summary_path.is_file():
                 continue
             summary = _read_json(summary_path)
-            if not _training_summary_is_complete(summary):
-                continue
             best_config_path = (
                 runs_root / dataset.name / "tuning" / f"best_config_{algorithm}.json"
             )
@@ -318,7 +325,7 @@ def _write_release_readme(
             "point it at the extracted bundle:",
             "",
             "```bash",
-            "python scripts/train_dnn.py \\",
+            "python scripts/train.py \\",
             "  --algo <algorithm> \\",
             "  --dataset /path/to/maze-rl-artifacts-<version>/datasets/<dataset> \\",
             "  --init-checkpoint /path/to/maze-rl-artifacts-<version>/models/"

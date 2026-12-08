@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 from pathlib import Path
 
 from scripts.summarize_training_runs import (
@@ -41,6 +42,39 @@ def write_metrics_csv(
     path.parent.mkdir(
         parents=True,
         exist_ok=True,
+    )
+    algorithms = {
+        "dqn",
+        "reinforce",
+        "a2c",
+        "ppo",
+        "grpo",
+        "q_learning",
+        "sarsa",
+    }
+    algorithm = next(
+        part
+        for part in reversed(path.parent.parts)
+        if part in algorithms
+    )
+    (path.parent / "run.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": path.parent.name,
+                "run_name": path.parent.name,
+                "phase": "training",
+                "dataset_name": "test_dataset",
+                "dataset_path": "test_dataset.npz",
+                "algorithm": algorithm,
+                "model_variant": (
+                    "tabular"
+                    if algorithm in {"q_learning", "sarsa"}
+                    else "cnn-baseline"
+                ),
+                "status": "running",
+            }
+        )
     )
     path.write_text(
         "episode,epoch,task_index,layout_index,episode_return,"

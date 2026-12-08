@@ -24,6 +24,7 @@ from scripts.experiment_naming import (
     dataset_run_output_dir,
 )
 from scripts.dataset_paths import dataset_bundle_dir_for_reference
+from scripts.run_layout import load_run_manifest
 from scripts.summary_metrics import (
     WEIGHTED_PATH_EFFICIENCY,
     WEIGHTED_PATH_SUCCESS,
@@ -276,7 +277,14 @@ def parse_float(value: str | None) -> float | None:
 
 
 def infer_algorithm(metrics_path: Path) -> str:
-    return metrics_path.parent.name
+    manifest = load_run_manifest(metrics_path.parent)
+    algorithm = manifest.get("algorithm")
+    if not isinstance(algorithm, str) or not algorithm:
+        raise RuntimeError(
+            f"Run manifest does not declare an algorithm: "
+            f"{metrics_path.parent}"
+        )
+    return algorithm
 
 
 def canonical_metric(metric: str) -> str:

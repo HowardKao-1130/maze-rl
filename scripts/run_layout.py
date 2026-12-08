@@ -125,3 +125,150 @@ def load_run_manifest(run_dir: Path) -> dict[str, Any]:
             f"Run manifest must contain an object: {path}."
         )
     return manifest
+
+
+def iter_run_directories(
+    runs_root: Path,
+    *,
+    dataset_name: str | None = None,
+    phase: str | None = None,
+    algorithm: str | None = None,
+) -> list[tuple[Path, dict[str, Any]]]:
+    """Return manifest-backed runs under the canonical layout."""
+    search_root = runs_root
+    if dataset_name is not None:
+        search_root = search_root / dataset_name
+
+    if not search_root.is_dir():
+        return []
+
+    runs = []
+    for manifest_path in search_root.rglob(RUN_MANIFEST_FILENAME):
+        run_dir = manifest_path.parent
+        try:
+            manifest = load_run_manifest(run_dir)
+        except RuntimeError:
+            continue
+        if phase is not None and manifest.get("phase") != phase:
+            continue
+        if algorithm is not None and manifest.get("algorithm") != algorithm:
+            continue
+        if (
+            dataset_name is not None
+            and (manifest.get("dataset") or {}).get("name")
+            not in {None, dataset_name}
+        ):
+            continue
+        runs.append((run_dir, manifest))
+    return sorted(runs, key=lambda item: item[0].name)
+
+
+def run_checkpoint_path(
+    run_dir: Path,
+    algorithm: str,
+    *,
+    best: bool = True,
+) -> Path:
+    if algorithm in {"mc", "sarsa", "q_learning", "dyna_q"}:
+        suffix = ".pkl"
+    else:
+        suffix = ".pt"
+
+    if best:
+        best_path = run_dir / "best_checkpoint.pt"
+        if best_path.is_file():
+            return best_path
+
+    return run_dir / f"checkpoint{suffix}"
+
+
+def latest_complete_run(
+    runs_root: Path,
+    *,
+    dataset_name: str,
+    phase: str,
+    algorithm: str,
+    model_variant: str | None = None,
+) -> tuple[Path, dict[str, Any], Path] | None:
+    candidates = []
+    for run_dir, manifest in iter_run_directories(
+        runs_root,
+        dataset_name=dataset_name,
+        phase=phase,
+        algorithm=algorithm,
+    ):
+        if manifest.get("status") not in {
+            "completed",
+            "early_stopped",
+        }:
+            continue
+        if (
+            model_variant is not None
+            and manifest.get("model_variant") != model_variant
+        ):
+            continue
+        checkpoint_path = run_checkpoint_path(
+            run_dir,
+            algorithm,
+        )
+        if not checkpoint_path.is_file():
+            continue
+        candidates.append(
+            (
+                run_dir.stat().st_mtime_ns,
+                run_dir,
+                manifest,
+                checkpoint_path,
+            )
+        )
+
+    if not candidates:
+        return None
+
+    _, run_dir, manifest, checkpoint_path = max(
+        candidates,
+        key=lambda item: (item[0], item[1].name),
+    )
+    return run_dir, manifest, checkpoint_path
+
+
+def latest_complete_run_for_algorithm(
+    runs_root: Path,
+    *,
+    algorithm: str,
+    phase: str = TRAINING_PHASE,
+) -> tuple[Path, dict[str, Any], Path] | None:
+    candidates = []
+    for run_dir, manifest in iter_run_directories(
+        runs_root,
+        phase=phase,
+        algorithm=algorithm,
+    ):
+        if manifest.get("status") not in {
+            "completed",
+            "early_stopped",
+        }:
+            continue
+        checkpoint_path = run_checkpoint_path(
+            run_dir,
+            algorithm,
+        )
+        if not checkpoint_path.is_file():
+            continue
+        candidates.append(
+            (
+                run_dir.stat().st_mtime_ns,
+                run_dir,
+                manifest,
+                checkpoint_path,
+            )
+        )
+
+    if not candidates:
+        return None
+
+    _, run_dir, manifest, checkpoint_path = max(
+        candidates,
+        key=lambda item: (item[0], item[1].name),
+    )
+    return run_dir, manifest, checkpoint_path

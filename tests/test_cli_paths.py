@@ -159,14 +159,78 @@ def make_metrics(
     )
 
 
-def test_default_checkpoint_path_uses_algorithm_directory():
-    assert default_checkpoint_path(
-        "q_learning"
-    ) == Path("runs/tabular/training/q_learning/checkpoint.pkl")
-    assert default_checkpoint_path(
-        "dqn"
-    ) == Path(
-        "runs/dnn/training/dqn/checkpoint.pt"
+def write_complete_run(
+    root: Path,
+    dataset_name: str,
+    algorithm: str,
+    *,
+    phase: str = "training",
+) -> Path:
+    variant = (
+        "tabular"
+        if algorithm == "q_learning"
+        else "cnn-baseline"
+    )
+    checkpoint_name = (
+        "checkpoint.pkl"
+        if algorithm == "q_learning"
+        else "best_checkpoint.pt"
+    )
+    run_dir = (
+        root
+        / dataset_name
+        / phase
+        / algorithm
+        / variant
+        / "run-20261208-000001"
+    )
+    run_dir.mkdir(parents=True)
+    (run_dir / checkpoint_name).touch()
+    (run_dir / "run.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": "run-20261208-000001",
+                "phase": phase,
+                "algorithm": algorithm,
+                "model_variant": variant,
+                "status": "completed",
+            }
+        )
+    )
+    return run_dir
+
+
+def test_default_checkpoint_path_uses_latest_complete_run(
+    monkeypatch,
+    tmp_path,
+):
+    tabular_root = tmp_path / "tabular"
+    dnn_root = tmp_path / "dnn"
+    tabular_run = write_complete_run(
+        tabular_root,
+        "v4_dataset",
+        "q_learning",
+    )
+    dnn_run = write_complete_run(
+        dnn_root,
+        "v4_dataset",
+        "dqn",
+    )
+    monkeypatch.setattr(
+        "scripts.evaluate.DEFAULT_TABULAR_OUTPUT_ROOT",
+        tabular_root,
+    )
+    monkeypatch.setattr(
+        "scripts.evaluate.DEFAULT_EXPERIMENT_OUTPUT_ROOT",
+        dnn_root,
+    )
+
+    assert default_checkpoint_path("q_learning") == (
+        tabular_run / "checkpoint.pkl"
+    )
+    assert default_checkpoint_path("dqn") == (
+        dnn_run / "best_checkpoint.pt"
     )
 
 
@@ -174,14 +238,11 @@ def test_default_checkpoint_path_uses_shared_neural_directory(
     monkeypatch,
     tmp_path,
 ):
-    checkpoint_path = (
-        tmp_path
-        / "training"
-        / "ppo"
-        / "checkpoint.pt"
-    )
-    checkpoint_path.parent.mkdir(parents=True)
-    checkpoint_path.touch()
+    checkpoint_path = write_complete_run(
+        tmp_path,
+        "v4_dataset",
+        "ppo",
+    ) / "best_checkpoint.pt"
     monkeypatch.setattr(
         "scripts.evaluate.DEFAULT_EXPERIMENT_OUTPUT_ROOT",
         tmp_path,
@@ -194,14 +255,11 @@ def test_default_checkpoint_path_uses_canonical_run_directory(
     monkeypatch,
     tmp_path,
 ):
-    baseline_path = (
-        tmp_path
-        / "training"
-        / "ppo"
-        / "checkpoint.pt"
-    )
-    baseline_path.parent.mkdir(parents=True)
-    baseline_path.touch()
+    baseline_path = write_complete_run(
+        tmp_path,
+        "v4_dataset",
+        "ppo",
+    ) / "best_checkpoint.pt"
     monkeypatch.setattr(
         "scripts.evaluate.DEFAULT_EXPERIMENT_OUTPUT_ROOT",
         tmp_path,
@@ -229,7 +287,7 @@ def test_evaluation_reads_network_configuration_from_checkpoint(
     ) == ("residual", 4)
 
 
-def test_evaluate_rollout_animation_defaults(monkeypatch):
+def test_evaluate_rollout_animation_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -238,15 +296,14 @@ def test_evaluate_rollout_animation_defaults(monkeypatch):
             "q_learning",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/validation.npz",
+            "--checkpoint",
+            str(tmp_path / "checkpoint.pkl"),
         ],
     )
 
     args = parse_evaluate_args()
 
-    assert args.checkpoint == Path(
-        "runs/tabular/dataset_200x50x50_t5_seed42/training/"
-        "q_learning/checkpoint.pkl"
-    )
+    assert args.checkpoint == tmp_path / "checkpoint.pkl"
     assert args.dataset_label == "val"
     assert args.no_rollout_animations
     assert args.no_q_plots
@@ -255,10 +312,7 @@ def test_evaluate_rollout_animation_defaults(monkeypatch):
     assert args.rollout_animation_output_dir is None
     assert default_rollout_animation_output_dir(
         args.checkpoint
-    ) == Path(
-        "runs/tabular/dataset_200x50x50_t5_seed42/training/"
-        "q_learning/rollout_animations"
-    )
+    ) == tmp_path / "rollout_animations"
 
 
 def test_evaluate_rollout_animation_cli_overrides(monkeypatch, tmp_path):
@@ -272,6 +326,8 @@ def test_evaluate_rollout_animation_cli_overrides(monkeypatch, tmp_path):
             "dqn",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/same_layout_new_goals.npz",
+            "--checkpoint",
+            str(tmp_path / "checkpoint.pt"),
             "--dataset-label",
             "heldout_goals",
             "--rollout-animation-output-dir",
@@ -290,7 +346,7 @@ def test_evaluate_rollout_animation_cli_overrides(monkeypatch, tmp_path):
     assert args.no_rollout_animations
 
 
-def test_evaluate_visual_outputs_can_be_enabled(monkeypatch):
+def test_evaluate_visual_outputs_can_be_enabled(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -299,6 +355,8 @@ def test_evaluate_visual_outputs_can_be_enabled(monkeypatch):
             "ppo",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/validation.npz",
+            "--checkpoint",
+            str(tmp_path / "checkpoint.pt"),
             "--plot",
             "--q-plots",
             "--rollout-animations",
@@ -312,7 +370,7 @@ def test_evaluate_visual_outputs_can_be_enabled(monkeypatch):
     assert not args.no_rollout_animations
 
 
-def test_evaluate_accepts_legacy_sampling_flags(monkeypatch):
+def test_evaluate_accepts_legacy_sampling_flags(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -321,6 +379,8 @@ def test_evaluate_accepts_legacy_sampling_flags(monkeypatch):
             "a2c",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/test.npz",
+            "--checkpoint",
+            str(tmp_path / "checkpoint.pt"),
             "--episodes",
             "7",
             "--fixed-index",
@@ -335,7 +395,7 @@ def test_evaluate_accepts_legacy_sampling_flags(monkeypatch):
     assert not args.all_tasks
 
 
-def test_evaluate_accepts_legacy_all_tasks_flag(monkeypatch):
+def test_evaluate_accepts_legacy_all_tasks_flag(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -344,6 +404,8 @@ def test_evaluate_accepts_legacy_all_tasks_flag(monkeypatch):
             "a2c",
             "--dataset",
             "data/datasets/dataset_200x50x50_t5_seed42/test.npz",
+            "--checkpoint",
+            str(tmp_path / "checkpoint.pt"),
             "--all-tasks",
         ],
     )
@@ -2375,52 +2437,67 @@ def test_q_video_path_uses_task_directory_layout():
     assert q_video_path(
         algorithm="sarsa",
         task_index=7,
-        runs_dir=Path("runs/tabular/training"),
+        run_dir=Path(
+            "runs/tabular/v1/training/sarsa/tabular/"
+            "run-20261208-000001"
+        ),
     ) == Path(
-        "runs/tabular/training/sarsa/q_value_plots/task_00007/task_00007_q_values.mp4"
+        "runs/tabular/v1/training/sarsa/tabular/"
+        "run-20261208-000001/q_value_plots/task_00007/"
+        "task_00007_q_values.mp4"
     )
 
 
-def test_default_tensorboard_dir_uses_algorithm_run_directory():
+def test_default_tensorboard_dir_uses_latest_complete_run(
+    monkeypatch,
+    tmp_path,
+):
+    run_dir = write_complete_run(
+        tmp_path,
+        "v1_dataset",
+        "ppo",
+    )
+    monkeypatch.setattr(
+        "scripts.open_tensorboard.DEFAULT_EXPERIMENT_OUTPUT_ROOT",
+        tmp_path,
+    )
+
     assert default_tensorboard_dir(
         "ppo"
-    ) == Path(
-        "runs/dnn/training/ppo/tensorboard"
-    )
+    ) == run_dir / "tensorboard"
 
 
-def test_default_tensorboard_dir_uses_shared_algorithm_directory(
+def test_default_tensorboard_dir_accepts_exact_run_directory(
     tmp_path,
 ):
-    tensorboard_path = (
+    run_dir = (
         tmp_path
+        / "v1_dataset"
+        / "training"
         / "ppo"
-        / "tensorboard"
+        / "cnn-baseline"
+        / "run-20261208-000001"
     )
-    tensorboard_path.mkdir(parents=True)
-    (tensorboard_path / "events.out.tfevents.test").touch()
+    run_dir.mkdir(parents=True)
 
     assert default_tensorboard_dir(
         "ppo",
-        runs_dir=tmp_path,
-    ) == tensorboard_path
+        run_dir=run_dir,
+    ) == run_dir / "tensorboard"
 
 
-def test_default_tensorboard_dir_prefers_baseline_logs(
+def test_default_tensorboard_dir_does_not_scan_unmanifested_directories(
     tmp_path,
+    monkeypatch,
 ):
-    baseline_path = (
-        tmp_path
-        / "ppo"
-        / "tensorboard"
+    (tmp_path / "ppo" / "tensorboard").mkdir(parents=True)
+    monkeypatch.setattr(
+        "scripts.open_tensorboard.DEFAULT_EXPERIMENT_OUTPUT_ROOT",
+        tmp_path,
     )
-    baseline_path.mkdir(parents=True)
-    (baseline_path / "events.out.tfevents.baseline").touch()
 
-    assert default_tensorboard_dir(
-        "ppo",
-        runs_dir=tmp_path,
-    ) == baseline_path
+    with pytest.raises(FileNotFoundError):
+        default_tensorboard_dir("ppo")
 
 
 def test_latest_event_file_uses_newest_tensorboard_file(tmp_path):

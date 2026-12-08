@@ -182,7 +182,7 @@ Train a neural agent against a dataset bundle. The bundle name automatically
 resolves the full training and validation splits from the same directory:
 
 ```bash
-python scripts/train_dnn.py \
+python scripts/train.py \
   --algo ppo \
   --dataset <dataset-name> \
   --rollouts-per-task 1000 \
@@ -195,7 +195,7 @@ when `--dataset` names a dataset bundle. During fine-tuning with
 takes precedence over the target dataset's config:
 
 ```bash
-python scripts/train_dnn.py \
+python scripts/train.py \
   --algo ppo \
   --dataset <dataset-name> \
   --rollouts-per-task 1000
@@ -208,8 +208,8 @@ values are desired; otherwise the agent constructor defaults are used.
 
 `train.py` contains the shared implementation for both tabular and neural
 agents. Supported algorithms include `mc`, `sarsa`, `q_learning`, `dyna_q`, `dqn`,
-`reinforce`, `a2c`, `ppo`, and `grpo`. If existing training artifacts are
-found, the command prompts to resume or override it.
+`reinforce`, `a2c`, `ppo`, and `grpo`. Fresh invocations create a new run;
+`--resume` and `--overwrite` require an exact `--run-dir`.
 
 ### Tune a neural agent
 
@@ -235,9 +235,9 @@ python scripts/tune_dnn.py \
 ```
 
 Tuning automatically uses `train_tune.npz` and `validation_tune.npz` when they
-are present. Existing incomplete sweeps prompt to `resume` or `override`;
-completed sweeps prompt to `reuse` or `override`. Use `--resume` to continue a
-known tuning run directly.
+are present. New sweeps receive new trial directories. Use `--resume` to
+continue a known tuning run directly; use a new output directory for an
+independent sweep.
 
 ### Summarize training runs
 
@@ -249,8 +249,8 @@ python scripts/summarize_training_runs.py \
   --metric mean_path_efficiency
 ```
 
-Use `--runs-dir` and `--output-dir` to scan a custom run directory or write
-the plots elsewhere.
+Use `--runs-dir` and `--output-dir` to scan a custom canonical run tree or
+write the plots elsewhere.
 
 ### Summarize tuning runs
 
@@ -263,7 +263,8 @@ python scripts/summarize_tuning_runs.py \
   --metric mean_path_efficiency
 ```
 
-Use `--runs-dir` and `--output-dir` for custom tuning and summary locations.
+Use `--runs-dir` and `--output-dir` for custom canonical tuning and summary
+locations.
 
 ## Dataset Splits
 
@@ -386,7 +387,8 @@ python scripts/train.py --algo q_learning --rollouts-per-task 20
 Plot aggregate training curves:
 
 ```bash
-python scripts/plot_training_metrics.py --metrics runs/tabular/training/q_learning/metrics.csv --output runs/tabular/training/q_learning/training_metrics.png
+python scripts/plot_training_metrics.py \
+  --run-dir <exact-run-directory>
 ```
 
 Plot DNN training histories for a dataset into one image. When validation
@@ -419,13 +421,12 @@ goal. Columns plot each metric against dataset epoch and cumulative env steps.
 New metrics files also include `internal_updates`, which adds a cumulative
 internal-update column.
 
-Training writes `metrics.csv`, `training_state.pt`, a `checkpoint.pkl` for
-tabular algorithms or `checkpoint.pt` for neural algorithms, and this plot
-automatically at the end of each run. If an output directory already contains
-training artifacts, the command identifies the run as incomplete or complete
-and prompts interactively. Choose `resume` to continue an incomplete run or
-reconcile a completed run's missing artifacts; choose `override` to start
-fresh. Non-interactive runs must pass `--resume` or use a new output directory.
+Training writes a manifest-backed run directory containing `run.json`,
+`metrics.csv`, `training_state.pt`, a `checkpoint.pkl` for tabular algorithms
+or `checkpoint.pt` for neural algorithms, and any requested plots. A fresh
+invocation creates a new run automatically. `--resume` continues one exact
+run named by `--run-dir`; `--overwrite` deliberately replaces artifacts in
+that exact run directory. There is no interactive run-selection mode.
 Pass `--resume` to restore
 `training_state.pt`, including model, optimizer, sampler, RNG, counter,
 pending-metric, and validation state. When restoring full training state,
@@ -452,10 +453,15 @@ inherited from the source checkpoint unless explicitly supplied. For example,
 to fine-tune a PPO checkpoint from a v3 dataset on v4:
 
 ```bash
-python scripts/train_dnn.py --algo ppo \
+python scripts/train.py --algo ppo \
   --dataset data/datasets/v4 \
-  --init-checkpoint runs/dnn/v3/training/ppo/best_checkpoint.pt
+  --init-checkpoint <v3-run-directory>/best_checkpoint.pt
 ```
+
+Fine-tuning is stored under the target dataset's `finetuning` phase, separate
+from fresh training. The manifest records the source checkpoint, so a model
+derived from a v3 checkpoint is identified by its own run rather than by a
+version suffix such as `v3.1`.
 
 Neural training also records initialization performance at dataset epoch `0`
 in `validation_metrics.csv`, using greedy rollouts on the training and
@@ -486,12 +492,11 @@ enabled, logs are written to `<run directory>/tensorboard`. Open the latest
 event file for one algorithm with:
 
 ```bash
-python scripts/open_tensorboard.py --logdir runs/dnn/<dataset>/training/dqn/tensorboard
+python scripts/open_tensorboard.py --run-dir <exact-run-directory>
 ```
 
-When `--logdir` is omitted, the launcher uses the baseline algorithm log
-directory when it has events, or an existing `<algorithm>_residual` log
-directory when the baseline has no events.
+When `--logdir` and `--run-dir` are omitted, the launcher selects the latest
+complete manifest-backed training run for the requested algorithm.
 
 By default, the launcher shows only the newest
 `events.out.tfevents.<timestamp>.<host>.<pid>.<index>` file in the log
@@ -520,10 +525,10 @@ python scripts/train.py --algo ppo --network-architecture residual --residual-la
 
 The selected architecture is stored in checkpoints and training state, so
 evaluation and resume automatically reconstruct the matching encoder.
-All architectures for an algorithm use the same output directory; for
-example, both baseline and residual PPO runs are stored under `ppo`. The
-selected architecture and depth are recorded in checkpoints and training
-state, so evaluation and resume reconstruct the matching encoder.
+Each architecture has its own model-variant directory; for example, baseline
+and residual PPO runs are stored under `ppo/cnn-baseline` and
+`ppo/cnn-residual-l<N>`. The selected architecture and depth are recorded in
+the manifest, checkpoints, and training state.
 
 For DNN agents, `--task-batch-size` controls how many distinct tasks are
 sampled for a training round, and `--rollout-group-size` controls how many
@@ -648,7 +653,8 @@ name, it reads `data/datasets/<dataset>/train_tune.npz`,
 combinations with Optuna's TPE sampler and a 200 rollouts-per-task maximum
 budget per combination, stores per-combination trial directories under the
 matching
-`runs/dnn/<dataset>/tuning/trials`, evaluates every
+`runs/dnn/<dataset>/tuning/trials`, with each child run stored under
+`trial_<n>/<algorithm>/<model-variant>/run`, evaluates every
 validation task, appends `tuning_results.csv`, and writes the current best
 combination to `best_config.json`. Pass `--tensorboard` to write
 per-combination TensorBoard event logs during tuning. It also writes
@@ -671,9 +677,7 @@ local package extra with `python -m pip install -e '.[tuning]'`, or install
 Optuna directly with `python -m pip install optuna`. Use
 `--sampler random` when a seeded random sweep is preferred; `--optuna` remains
 an explicit alias for the default Optuna sampler.
-If a sweep is interrupted, rerun the same command; when existing tuning
-artifacts are detected, the command prompts whether to `resume` or `override`.
-Completed sweeps prompt whether to `reuse` or `override`. Pass `--resume` to
+If a sweep is interrupted, rerun the same command with `--resume`. Pass `--resume` to
 skip completed hyperparameter combinations recorded in `tuning_results.csv`, recover
 finished combination directories that were interrupted before their result row
 was appended, and rerun only incomplete combinations with the same sampled seed
@@ -699,29 +703,28 @@ override its stored settings; these disable options are propagated to resumed
 child training processes so stored validation metadata cannot re-enable them.
 It saves each combination's
 `best_checkpoint.pt` and leaves the ordinary `checkpoint.pt` as the training
-state.
+state. Each child run also has its own `run.json` manifest.
 
 After tuning, train a longer final run from the stored best hyperparameter
 combination instead of copying values by hand. `--dataset` may name a bundle
 under `data/datasets` or point at a dataset directory; training then uses its
 `train.npz`, `validation.npz`, `same_layout_new_goals.npz`, and
 `validation_natural.npz` files and writes
-under the matching `runs/dnn/<dataset-directory>/training/<algorithm>` directory:
+under the matching canonical run tree:
 
 ```bash
-python scripts/train_dnn.py --algo ppo --dataset v3_dataset_5000x500x500_t5_seed42_stratified_s00_m60_l40_dedupe050 --rollouts-per-task 1000
+python scripts/train.py --algo ppo --dataset v3_dataset_5000x500x500_t5_seed42_stratified_s00_m60_l40_dedupe050 --rollouts-per-task 1000
 ```
 
 `--best-config` reads
 `runs/dnn/<dataset>/tuning/best_config_<algorithm>.json` when `--dataset` names
 a bundle.
-With a dataset bundle, tabular training writes to
-`runs/tabular/<dataset>/training/<algorithm>` and DNN training writes to
-`runs/dnn/<dataset>/training/<algorithm>`. Without a dataset, the default
-backend-level location is `runs/<backend>/training/<algorithm>`. With
-`--experiment-name`, training reads the dataset metadata and writes under
-`runs/dnn/v{version}_<name>_<train>x<validation>x<test>_t<tasks>_seed<seed>/training/<algorithm>`
-for the established versioned tiers.
+With a dataset bundle, training writes to
+`runs/<backend>/<dataset>/<phase>/<algorithm>/<model-variant>/<run-id>`.
+Fresh training uses the `training` phase; `--init-checkpoint` uses the
+`finetuning` phase. The run ID is timestamped and unique, while `--run-name`
+adds a readable suffix. With `--experiment-name`, training reads the dataset
+metadata and uses the established versioned dataset name in the same layout.
 Explicit training flags still override loaded values.
 
 Training writes `validation_metrics.png` beside `validation_metrics.csv`; the
@@ -793,12 +796,10 @@ additional views.
 Evaluation does not write training plots, value plots, or rollout animations
 by default. Pass `--plot`, `--q-plots`, or `--rollout-animations` to enable
 those outputs. When enabled, evaluation writes the training plot when it can
-find `metrics.csv` next to the checkpoint. The checkpoint path defaults to
-`runs/tabular/training/<algorithm>/checkpoint.pkl` for tabular agents and
-`runs/dnn/<dataset>/training/<algorithm>/checkpoint.pt` for neural agents. If the
-baseline neural checkpoint does not exist but a residual checkpoint does,
-default evaluation uses
-`runs/dnn/<dataset>/training/<algorithm>_residual/checkpoint.pt`:
+find `metrics.csv` next to the checkpoint. Without `--checkpoint`, evaluation
+selects the latest complete manifest-backed training run for the requested
+algorithm and dataset. Selection is by manifest and completion status, not by
+a baseline/residual fallback:
 
 ```bash
 python scripts/evaluate.py --algo q_learning \
@@ -817,11 +818,8 @@ For alternate evaluation plans, use `--episodes N` to sample random tasks,
 all-task pass explicitly.
 
 Training skips all training-metric plots by default to avoid large memory
-spikes on long runs. Pass `--plot` to write
-`runs/tabular/training/q_learning/training_metrics.png`,
-`runs/tabular/training/q_learning/task_training_metrics.png`, and
-`runs/tabular/training/q_learning/task_training_metrics.html`, and the
-validation plot when validation metrics are available. Use `--plot-output`,
+spikes on long runs. Pass `--plot` to write the plots inside that run
+directory. Use `--plot-output`,
 `--task-plot-output`, and `--task-html-output` to choose different paths.
 
 For tabular checkpoints trained with the current script, evaluation also writes
@@ -829,16 +827,16 @@ Q-value maze plots from evenly spaced training snapshots:
 
 ```bash
 python scripts/evaluate.py --algo q_learning \
-  --checkpoint runs/tabular/training/q_learning/checkpoint.pkl \
+  --checkpoint <exact-run-directory>/checkpoint.pkl \
   --dataset data/datasets/<dataset>/train.npz
 ```
 
 By default, training stores 101 Q-table snapshots in the checkpoint, starting at
 epoch 1 and ending at the final epoch. Use `--q-snapshot-count 11` for a smaller
 set. Evaluation saves Q-value plots under
-`runs/tabular/training/q_learning/q_value_plots/task_XXXXX/frames/snapshot_XXX.png` for the tasks
+`q_value_plots/task_XXXXX/frames/snapshot_XXX.png` inside the selected run for the tasks
 visited during evaluation, and writes
-`runs/tabular/training/q_learning/q_value_plots/task_XXXXX/task_XXXXX_q_values.mp4` beside the
+`q_value_plots/task_XXXXX/task_XXXXX_q_values.mp4` beside the
 `frames` directory when MP4 support is installed. The plot title still shows the
 actual epoch. Use `--no-q-videos` to skip MP4s, or `--q-plots` to opt into
 Q/state-value plots. They are disabled by default.
@@ -846,10 +844,28 @@ Q/state-value plots. They are disabled by default.
 Open an existing task video with:
 
 ```bash
-python scripts/open_q_video.py --algo q_learning --task-index 0
+python scripts/open_q_video.py --algo q_learning --task-index 0 \
+  --run-dir <exact-run-directory>
 ```
 
 ## Artifact releases
+
+### Run layout migration
+
+Run artifacts are now stored as
+`runs/<backend>/<dataset>/<phase>/<algorithm>/<model-variant>/<run-id>` and
+are selected through `run.json` manifests. Existing flat directories are not
+read by runtime tools. Inspect a one-time migration plan with:
+
+```bash
+python scripts/migrate_runs.py \
+  --runs-root runs \
+  --tabular-dataset-name legacy_tabular_reference
+```
+
+Review the listed moves, then add `--apply` to move the artifacts and write
+manifests. The tabular dataset name is required because the old tabular layout
+did not record which dataset produced its checkpoint.
 
 Versioned datasets and complete best checkpoints can be inventoried and packed
 into GitHub-ready archives. See [docs/artifact_releases.md](docs/artifact_releases.md)
