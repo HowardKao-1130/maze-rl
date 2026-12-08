@@ -5046,6 +5046,10 @@ def main():
                     flush=True,
                 )
 
+    # Persist a visible running marker before the potentially expensive
+    # dataset-wide initialization evaluation. Without this write, a fresh
+    # run contains only run.json until all initial greedy episodes finish.
+    write_running_training_summary()
     ensure_initialization_evaluation()
 
     if args.resume and replayed_validation is not None:
