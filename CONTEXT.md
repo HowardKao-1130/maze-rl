@@ -22,6 +22,40 @@ _Avoid_: Current position
 The cell occupied by the agent at a specific step of an episode.
 _Avoid_: Start position
 
+**Layout Cell Change**:
+A change to one or more cells in a layout's wall grid, such as adding or
+removing walls. It does not change the task's start or goal positions.
+_Avoid_: Start displacement
+
+**Start Position Displacement**:
+The difference between the initial start positions of two tasks, measured in
+Manhattan grid-cell distance. It is distinct from the agent's Current Position
+during an episode.
+_Avoid_: Layout cell change
+
+**Endpoint Reversal**:
+A task transformation that swaps its Start Position and Goal Position.
+
+**D4 Layout Equivalence**:
+Equivalence between layouts under rotations and reflections, with task
+positions transformed along with the layout.
+
+**Failure-Record Suppression**:
+Avoiding a repeated failure-log record for the same exact layout, unordered
+endpoint pair, agent, and model version.
+
+**Layout-Family Grouping**:
+Grouping tasks whose layouts are D4-equivalent, without claiming that their
+ordered tasks or failure records are identical.
+
+**Task-Diversity Filtering**:
+Selecting tasks using shortest-path similarity, such as the within-layout,
+difficulty-bucket path-Jaccard rule used by stratified generation.
+
+**Duplicate Audit**:
+A read-only report of exact, D4-equivalent, and near layout matches. It does
+not remove data or change task identity.
+
 **Seen Task**:
 A task that was available during training.
 _Avoid_: Seen maze

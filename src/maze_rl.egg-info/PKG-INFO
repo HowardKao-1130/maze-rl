@@ -15,3 +15,5 @@ Provides-Extra: dev
 Requires-Dist: pytest; extra == "dev"
 Provides-Extra: tuning
 Requires-Dist: optuna; extra == "tuning"
+Provides-Extra: optimizer
+Requires-Dist: ortools; extra == "optimizer"

@@ -80,7 +80,7 @@ python scripts/generate_dataset.py \
 
 Scan a dataset bundle, or pass one or more split files, to report exact
 duplicates, D4-equivalent layouts (rotations/reflections), and layouts within
-four differing wall-grid cells. The interactive failure log can be scanned
+ten differing wall-grid cells. The interactive failure log can be scanned
 directly as well. Inputs are read-only; no layouts are removed or rewritten.
 
 ```bash
@@ -101,7 +101,7 @@ miss a near pair in unusual cases. The terminal output shows up to 1,000
 matches. Use `--exhaustive` when the input is small and every pair must be
 compared. For failure logs, the detector also aligns the recorded initial
 start position under each D4 transform, treats a one-cell Manhattan change as
-a start perturbation by default, and recognizes reversed start/goal tasks.
+a start displacement by default, and recognizes reversed start/goal tasks.
 The log does not contain later agent trajectory positions.
 
 ### Generate a stratified dataset
@@ -137,17 +137,17 @@ Build a new, split-aware dataset from the tracked interactive failure log:
 PYTHONPATH=src:. python scripts/augment_failure_log.py \
   --failure-log runs/interactive_maze/failure_runs.jsonl \
   --output-dir data/datasets/handcrafted_augmented \
-  --perturbations-per-task 2 \
+  --layout-change-variants-per-task 2 \
   --max-variants-per-family 64 \
-  --max-edits 4 \
+  --max-layout-cell-changes 4 \
   --max-path-increase 5
 ```
 
 The pipeline groups D4-equivalent wall layouts into atomic source families,
 stratifies those families by optimal path length, and assigns each family to
 exactly one of `train.npz`, `validation.npz`, or `test.npz`. It then generates
-spatial/reversal variants and bounded wall perturbations without shortening the
-source task's optimal path. Each split also contains `family_indices`,
+spatial/reversal variants and bounded layout cell changes without shortening
+the source task's optimal path. Each split also contains `family_indices`,
 `source_record_indices`, `optimal_path_lengths`, and inverse family
 `variant_weights` for downstream sampling and auditability. The current command
 emits the weights; training-sampler integration is a separate step.
@@ -160,19 +160,19 @@ PYTHONPATH=src:. python scripts/augment_failure_log.py \
   --failure-log runs/interactive_maze/failure_runs.jsonl \
   --output-dir data/datasets/handcrafted_mixed_es \
   --split-mode mixed-family-es \
-  --perturbations-per-task 2 \
+  --layout-change-variants-per-task 2 \
   --max-variants-per-family 64 \
-  --max-edits 4 \
+  --max-layout-cell-changes 4 \
   --max-path-increase 5
 ```
 
 `mixed-family-es` keeps the test families fully held out, then splits the
 remaining development families into `train.npz` and a same-family
 `validation.npz` at augmentation-group boundaries. A group contains all
-spatial and endpoint-reversal variants of one source task and perturbation.
+spatial and endpoint-reversal variants of one source task and layout change.
 This validation split is intended only for checkpoint selection and early
 stopping; it is not an unseen-layout generalization result. At least one
-perturbation per source task (or multiple source tasks in a family) is needed
+layout-change variant per source task (or multiple source tasks in a family) is needed
 to form a meaningful held-out group. The selected mode is recorded in
 `metadata.json`.
 

@@ -135,9 +135,9 @@ def test_mixed_family_es_shares_families_without_duplicate_tasks(tmp_path):
         families,
         seed=17,
         validation_fraction=0.2,
-        perturbations_per_task=1,
+        layout_change_variants_per_task=1,
         max_variants_per_family=32,
-        max_edits=2,
+        max_layout_cell_changes=2,
     )
 
     train_families = set(train["family_indices"].tolist())

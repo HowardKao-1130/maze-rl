@@ -29,6 +29,9 @@ dev = [
 tuning = [
     "optuna",
 ]
+optimizer = [
+    "ortools",
+]
 
 
 [tool.setuptools.packages.find]

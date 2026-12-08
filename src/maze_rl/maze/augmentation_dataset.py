@@ -223,7 +223,7 @@ def _select_family_variants(
     original_indices = [
         index
         for index, (variant, _source_record_index) in enumerate(variants)
-        if variant.perturbation_index is None
+        if variant.layout_change_index is None
         and variant.transform == "rotate_0"
         and not variant.reversed_endpoints
     ]
@@ -247,9 +247,9 @@ def _generate_selected_variants(
     families: list[SourceFamily],
     *,
     seed: int,
-    perturbations_per_task: int,
+    layout_change_variants_per_task: int,
     max_variants_per_family: int | None,
-    max_edits: int,
+    max_layout_cell_changes: int,
     max_attempts: int,
     add_probability: float,
     max_path_increase: int | None,
@@ -264,9 +264,9 @@ def _generate_selected_variants(
         for source_task in family.tasks:
             variants = augment_task(
                 source_task.task,
-                perturbation_count=perturbations_per_task,
+                layout_change_variant_count=layout_change_variants_per_task,
                 rng=rng,
-                max_edits=max_edits,
+                max_layout_cell_changes=max_layout_cell_changes,
                 max_attempts=max_attempts,
                 add_probability=add_probability,
                 max_path_increase=max_path_increase,
@@ -317,7 +317,7 @@ def _variant_group_key(
     source_record_index: int,
 ) -> tuple[int, int | None]:
     """Keep a source task's spatial/reversal orbit together."""
-    return source_record_index, variant.perturbation_index
+    return source_record_index, variant.layout_change_index
 
 
 def _split_family_variants_for_es(
@@ -442,9 +442,9 @@ def build_mixed_family_es_arrays(
     *,
     seed: int = 42,
     validation_fraction: float = 0.2,
-    perturbations_per_task: int = 1,
+    layout_change_variants_per_task: int = 1,
     max_variants_per_family: int | None = 64,
-    max_edits: int = 4,
+    max_layout_cell_changes: int = 4,
     max_attempts: int = 100,
     add_probability: float = 0.5,
     max_path_increase: int | None = None,
@@ -453,20 +453,20 @@ def build_mixed_family_es_arrays(
     """Build train/ES arrays with shared families and disjoint groups."""
     if not 0 < validation_fraction < 1:
         raise ValueError("validation_fraction must be between zero and one.")
-    if perturbations_per_task < 1 and all(
+    if layout_change_variants_per_task < 1 and all(
         len(family.tasks) < 2 for family in families
     ):
         raise ValueError(
-            "mixed-family-es requires perturbations or multiple source tasks "
-            "per family so that an ES group can be held out."
+            "mixed-family-es requires layout change variants or multiple "
+            "source tasks per family so that an ES group can be held out."
         )
 
     selected_by_family = _generate_selected_variants(
         families,
         seed=seed,
-        perturbations_per_task=perturbations_per_task,
+        layout_change_variants_per_task=layout_change_variants_per_task,
         max_variants_per_family=max_variants_per_family,
-        max_edits=max_edits,
+        max_layout_cell_changes=max_layout_cell_changes,
         max_attempts=max_attempts,
         add_probability=add_probability,
         max_path_increase=max_path_increase,
@@ -488,8 +488,8 @@ def build_mixed_family_es_arrays(
     if not validation_by_family:
         raise ValueError(
             "mixed-family-es could not produce a non-empty ES split; "
-            "increase perturbations_per_task or provide multiple source "
-            "tasks per family."
+            "increase layout_change_variants_per_task or provide multiple "
+            "source tasks per family."
         )
 
     return (
@@ -502,9 +502,9 @@ def build_split_arrays(
     families: list[SourceFamily],
     *,
     seed: int = 42,
-    perturbations_per_task: int = 0,
+    layout_change_variants_per_task: int = 0,
     max_variants_per_family: int | None = 64,
-    max_edits: int = 4,
+    max_layout_cell_changes: int = 4,
     max_attempts: int = 100,
     add_probability: float = 0.5,
     max_path_increase: int | None = None,
@@ -513,9 +513,9 @@ def build_split_arrays(
     selected_by_family = _generate_selected_variants(
         families,
         seed=seed,
-        perturbations_per_task=perturbations_per_task,
+        layout_change_variants_per_task=layout_change_variants_per_task,
         max_variants_per_family=max_variants_per_family,
-        max_edits=max_edits,
+        max_layout_cell_changes=max_layout_cell_changes,
         max_attempts=max_attempts,
         add_probability=add_probability,
         max_path_increase=max_path_increase,

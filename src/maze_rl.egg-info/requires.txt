@@ -8,6 +8,9 @@ tensorboard
 [dev]
 pytest
 
+[optimizer]
+ortools
+
 [tuning]
 optuna
 

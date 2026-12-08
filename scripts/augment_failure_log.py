@@ -23,9 +23,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--difficulty-buckets", type=int, default=5)
-    parser.add_argument("--perturbations-per-task", type=int, default=0)
+    parser.add_argument(
+        "--layout-change-variants-per-task",
+        type=int,
+        default=0,
+    )
     parser.add_argument("--max-variants-per-family", type=int, default=64)
-    parser.add_argument("--max-edits", type=int, default=4)
+    parser.add_argument(
+        "--max-layout-cell-changes",
+        type=int,
+        default=4,
+    )
     parser.add_argument("--max-attempts", type=int, default=100)
     parser.add_argument("--add-probability", type=float, default=0.5)
     parser.add_argument("--max-path-increase", type=int)
@@ -69,9 +77,11 @@ def main(argv: list[str] | None = None) -> None:
         test_arrays = build_split_arrays(
             splits["test"],
             seed=args.seed + 2,
-            perturbations_per_task=args.perturbations_per_task,
+            layout_change_variants_per_task=(
+                args.layout_change_variants_per_task
+            ),
             max_variants_per_family=args.max_variants_per_family,
-            max_edits=args.max_edits,
+            max_layout_cell_changes=args.max_layout_cell_changes,
             max_attempts=args.max_attempts,
             add_probability=args.add_probability,
             max_path_increase=args.max_path_increase,
@@ -93,9 +103,11 @@ def main(argv: list[str] | None = None) -> None:
             development_families,
             seed=args.seed,
             validation_fraction=development_fraction,
-            perturbations_per_task=args.perturbations_per_task,
+            layout_change_variants_per_task=(
+                args.layout_change_variants_per_task
+            ),
             max_variants_per_family=args.max_variants_per_family,
-            max_edits=args.max_edits,
+            max_layout_cell_changes=args.max_layout_cell_changes,
             max_attempts=args.max_attempts,
             add_probability=args.add_probability,
             max_path_increase=args.max_path_increase,
@@ -111,9 +123,11 @@ def main(argv: list[str] | None = None) -> None:
             split_name: build_split_arrays(
                 splits[split_name],
                 seed=args.seed + split_index,
-                perturbations_per_task=args.perturbations_per_task,
+                layout_change_variants_per_task=(
+                    args.layout_change_variants_per_task
+                ),
                 max_variants_per_family=args.max_variants_per_family,
-                max_edits=args.max_edits,
+                max_layout_cell_changes=args.max_layout_cell_changes,
                 max_attempts=args.max_attempts,
                 add_probability=args.add_probability,
                 max_path_increase=args.max_path_increase,
@@ -134,9 +148,11 @@ def main(argv: list[str] | None = None) -> None:
         ),
         "seed": args.seed,
         "difficulty_buckets": args.difficulty_buckets,
-        "perturbations_per_task": args.perturbations_per_task,
+        "layout_change_variants_per_task": (
+            args.layout_change_variants_per_task
+        ),
         "max_variants_per_family": args.max_variants_per_family,
-        "max_edits": args.max_edits,
+        "max_layout_cell_changes": args.max_layout_cell_changes,
         "max_attempts": args.max_attempts,
         "add_probability": args.add_probability,
         "max_path_increase": args.max_path_increase,

@@ -80,3 +80,105 @@ The generated split files contain the standard maze/task arrays plus
 counts, raw and normalized means, and generation attempts. The generator
 accepts up to `--tasks-per-layout` tasks from each accepted layout, so global
 quotas are exact but individual layouts may contribute fewer tasks.
+
+## Constructive generation
+
+For exact backbone-controlled tasks, use constructive mode. It samples an
+opposing-step value within the requested bucket, chooses a compatible
+Manhattan distance, constructs a self-avoiding backbone with
+`L = D + 2*opposing_steps`, and then decorates non-backbone cells. Every
+decoration is retained only when BFS confirms that the optimal path length is
+unchanged.
+
+Constructive mode currently emits one task per layout. It supports both
+independent fragment proposals and connected region proposals:
+
+```bash
+python scripts/generate_difficulty_dataset.py \
+  --generation-mode constructive \
+  --output-dir data/datasets/constructive_opposing_steps \
+  --train-bucket-quotas '0=100,1-2=100,3-5=100,6+=100' \
+  --validation-bucket-quotas '0=20,1-2=20,3-5=20,6+=20' \
+  --test-bucket-quotas '0=20,1-2=20,3-5=20,6+=20' \
+  --tasks-per-layout 1 \
+  --decoration-mode both \
+  --decoration-open-probability 0.25 \
+  --region-growth-probability 0.35 \
+  --seed 42
+```
+
+`independent` is useful for scattered wall fragments; `regions` creates
+connected side areas and detours; `both` applies both decoration families.
+Completed layouts are deduplicated using their D4-canonical layout identity.
+
+Constructive generation reports two progress phases. During catalog building,
+messages show the current bucket, opposing-step value, and Manhattan distance
+being attempted. During task generation, messages show accepted layouts,
+accepted tasks, and remaining quota per bucket. The catalog phase can take
+longer for larger grids or broad buckets because it verifies candidate `(O, D)`
+pairs before sampling them.
+
+## Certified 11x11 optimization bound
+
+The repository includes the `OPTIMAL` CP-SAT certificate in
+`data/optimized/max_opposing.json` for the induced-path model on an 11x11
+grid:
+
+| Quantity | Certified/result value |
+| --- | ---: |
+| Joint objective upper bound | 150 |
+| Opposing steps at the reported optimum | 36 |
+| Path length at the reported optimum | 76 |
+
+For this model,
+
+```text
+objective = optimal_path_length + 2 + 2 * opposing_steps
+```
+
+and the Manhattan distance is at least one. Therefore any task with
+`opposing_steps >= 37` would have objective at least 151. In particular,
+`path_length=76, opposing_steps=37` would require objective 152 and is
+infeasible under these constraints. Constructive 11x11 generation now uses
+this certified objective bound to avoid searching those candidates; other
+grid sizes retain the generic combinatorial bounds.
+
+The reported path length 76 is the path length of the joint optimum. The
+`maximize-opposing` certificate alone does not prove that 76 is the maximum
+possible path length independent of opposing steps. That stronger claim
+requires a separate `maximize-steps` run with solver status `OPTIMAL`.
+
+## Optimize one task manually
+
+For a globally optimized single layout, install the optional optimizer
+dependency and run `scripts/optimize_maze.py`:
+
+```bash
+pip install -e '.[optimizer]'
+
+python scripts/optimize_maze.py \
+  --mode maximize-opposing \
+  --height 11 \
+  --width 11 \
+  --time-limit 600 \
+  --workers 8 \
+  --output data/optimized/max_opposing.npz
+```
+
+Other modes are `maximize-steps` and `exact`. Exact mode requires both a
+path length and opposing-step target:
+
+```bash
+python scripts/optimize_maze.py \
+  --mode exact \
+  --path-length 20 \
+  --opposing-steps 8 \
+  --time-limit 120 \
+  --output data/optimized/path20_opposing8.npz
+```
+
+The optimizer starts with every non-path cell as a wall, prints an ASCII
+layout, and optionally writes a standard one-task `.npz` bundle plus adjacent
+JSON metadata. With multiple workers the search is faster but not bit-for-bit
+deterministic; use `--workers 1 --seed N --no-randomize-search` for the most
+reproducible run.

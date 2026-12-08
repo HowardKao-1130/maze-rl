@@ -20,6 +20,10 @@ from maze_rl.maze.difficulty import (
     generate_difficulty_split,
     parse_bucket_quotas,
 )
+from maze_rl.maze.constructive import (
+    ConstructiveConfig,
+    generate_constructive_split,
+)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -33,6 +37,63 @@ def _parse_args() -> argparse.Namespace:
         type=Path,
         required=True,
         help="Directory for train.npz, validation.npz, test.npz, and metadata.json.",
+    )
+    parser.add_argument(
+        "--generation-mode",
+        choices=("random", "constructive"),
+        default="random",
+        help=(
+            "Use random quota sampling or construct exact backbones. "
+            "Constructive mode emits one task per layout."
+        ),
+    )
+    parser.add_argument(
+        "--decoration-mode",
+        choices=("none", "independent", "regions", "both"),
+        default="both",
+        help="Non-backbone decoration mode for constructive generation.",
+    )
+    parser.add_argument(
+        "--decoration-open-probability",
+        type=float,
+        default=0.25,
+        help="Proposal probability for independent non-backbone cells.",
+    )
+    parser.add_argument(
+        "--region-growth-probability",
+        type=float,
+        default=0.35,
+        help="Growth probability for connected non-backbone regions.",
+    )
+    parser.add_argument(
+        "--region-attempts",
+        type=int,
+        default=24,
+        help="Region proposals attempted per constructive task.",
+    )
+    parser.add_argument(
+        "--max-region-size",
+        type=int,
+        default=12,
+        help="Maximum cells in one connected region proposal.",
+    )
+    parser.add_argument(
+        "--endpoint-attempts",
+        type=int,
+        default=128,
+        help="Endpoint pairs tried per constructive template.",
+    )
+    parser.add_argument(
+        "--path-search-budget",
+        type=int,
+        default=50_000,
+        help="Backtracking nodes allowed per constructive path search.",
+    )
+    parser.add_argument(
+        "--template-attempts",
+        type=int,
+        default=8,
+        help="Randomized path attempts per endpoint pair.",
     )
     parser.add_argument(
         "--bucket-quotas",
@@ -68,7 +129,7 @@ def _parse_args() -> argparse.Namespace:
         "--max-layout-attempts",
         type=int,
         default=100_000,
-        help="Maximum generated layouts attempted per split.",
+        help="Maximum generation attempts per split.",
     )
     args = parser.parse_args()
 
@@ -112,6 +173,11 @@ def _save_split(path: Path, split: DifficultySplit) -> None:
 
 def main() -> None:
     args = _parse_args()
+    if args.generation_mode == "constructive" and args.tasks_per_layout != 1:
+        raise SystemExit(
+            "Constructive mode currently requires --tasks-per-layout 1; "
+            "each exact backbone is emitted as one task-specific layout."
+        )
     args.output_dir.mkdir(parents=True, exist_ok=True)
     metadata = {
         "generator": "goal_opposing_step_quota",
@@ -126,22 +192,66 @@ def main() -> None:
 
     for split_index, (split_name, quotas) in enumerate(args.split_quotas.items()):
         print(f"Generating {split_name} split: {quotas}", flush=True)
-        split = generate_difficulty_split(
-            bucket_quotas=quotas,
-            height=args.height,
-            width=args.width,
-            wall_probability=args.wall_probability,
-            min_path_length=args.min_path_length,
-            tasks_per_layout=args.tasks_per_layout,
-            seed=args.seed + split_index,
-            max_layout_attempts=args.max_layout_attempts,
-            progress_callback=lambda event: print(
+
+        def report_progress(message: str) -> None:
+            if sys.stdout.isatty():
+                # Clear the previous, potentially longer status line before
+                # overwriting it. This avoids stale suffixes after counters
+                # change from e.g. 1/200 to 1/20.
+                print(f"\r\033[K{message}", end="", flush=True)
+            else:
+                # Preserve every update in redirected logs and CI output.
+                print(message, flush=True)
+
+        def progress_callback(event: dict[str, object]) -> None:
+            if event.get("phase") == "catalog":
+                report_progress(
+                    "  catalog "
+                    f"bucket={event['bucket']} "
+                    f"({event['bucket_index']}/{event['bucket_count']}) "
+                    f"O={event['opposing']} "
+                    f"({event['opposing_index']}/{event['opposing_count']}) "
+                    f"D={event['distance']} "
+                    f"({event['distance_index']}/{event['distance_count']})"
+                )
+                return
+            report_progress(
                 f"  layouts={event['layouts']} tasks={event['tasks']} "
-                f"remaining={event['remaining']}",
-                end="\r",
-                flush=True,
-            ),
-        )
+                f"remaining={event['remaining']}"
+            )
+        if args.generation_mode == "constructive":
+            split = generate_constructive_split(
+                bucket_quotas=quotas,
+                height=args.height,
+                width=args.width,
+                seed=args.seed + split_index,
+                max_task_attempts=args.max_layout_attempts,
+                config=ConstructiveConfig(
+                    decoration_mode=args.decoration_mode,
+                    decoration_open_probability=(
+                        args.decoration_open_probability
+                    ),
+                    region_growth_probability=args.region_growth_probability,
+                    region_attempts=args.region_attempts,
+                    max_region_size=args.max_region_size,
+                    endpoint_attempts=args.endpoint_attempts,
+                    path_search_budget=args.path_search_budget,
+                    template_attempts=args.template_attempts,
+                ),
+                progress_callback=progress_callback,
+            )
+        else:
+            split = generate_difficulty_split(
+                bucket_quotas=quotas,
+                height=args.height,
+                width=args.width,
+                wall_probability=args.wall_probability,
+                min_path_length=args.min_path_length,
+                tasks_per_layout=args.tasks_per_layout,
+                seed=args.seed + split_index,
+                max_layout_attempts=args.max_layout_attempts,
+                progress_callback=progress_callback,
+            )
         print()
         _save_split(args.output_dir / f"{split_name}.npz", split)
         metadata["splits"][split_name] = split.metadata

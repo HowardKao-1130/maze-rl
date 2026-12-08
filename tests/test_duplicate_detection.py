@@ -91,7 +91,7 @@ def test_default_screening_finds_a_small_near_pair():
     assert matches[0].cell_differences == 1
 
 
-def test_task_matching_allows_start_perturbation_and_reversal():
+def test_task_matching_allows_start_displacement_and_reversal():
     layout = np.zeros((5, 5), dtype=np.uint8)
     first = LayoutRecord(
         "failure_runs.jsonl",
@@ -128,7 +128,7 @@ def test_task_matching_allows_start_perturbation_and_reversal():
         (match.first, match.second): match.task_relation
         for match in matches
     }
-    assert relations[(0, 1)] == "start_perturbation"
+    assert relations[(0, 1)] == "start_displacement"
     assert relations[(0, 2)] == "reversed_task"
 
 

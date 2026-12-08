@@ -146,7 +146,7 @@ def _task_relation(
     first: LayoutRecord,
     second: LayoutRecord,
     transform: str,
-    max_start_perturbation: int,
+    max_start_displacement: int,
 ) -> str | None:
     """Classify endpoint equivalence after aligning the first layout."""
     if (
@@ -174,8 +174,8 @@ def _task_relation(
         )
         if start_distance == 0:
             return "same_task"
-        if start_distance <= max_start_perturbation:
-            return "start_perturbation"
+        if start_distance <= max_start_displacement:
+            return "start_displacement"
     if transformed_start == second.goal:
         start_distance = _position_distance(
             transformed_goal,
@@ -183,8 +183,8 @@ def _task_relation(
         )
         if start_distance == 0:
             return "reversed_task"
-        if start_distance <= max_start_perturbation:
-            return "reversed_start_perturbation"
+        if start_distance <= max_start_displacement:
+            return "reversed_start_displacement"
     return "different_task"
 
 
@@ -256,11 +256,11 @@ def _candidate_pairs(
 def detect_layout_matches(
     records: Sequence[LayoutRecord],
     *,
-    max_cell_differences: int = 4,
+    max_cell_differences: int = 10,
     probe_count: int = 32,
     probe_bands: int = 16,
     probe_seed: int = 17,
-    max_start_perturbation: int = 1,
+    max_start_displacement: int = 1,
     exhaustive: bool = False,
 ) -> list[LayoutMatch]:
     """Detect exact, D4-equivalent, and near-duplicate layout pairs.
@@ -272,8 +272,8 @@ def detect_layout_matches(
     """
     if max_cell_differences < 0:
         raise ValueError("max_cell_differences must be non-negative.")
-    if max_start_perturbation < 0:
-        raise ValueError("max_start_perturbation must be non-negative.")
+    if max_start_displacement < 0:
+        raise ValueError("max_start_displacement must be non-negative.")
     if not records:
         return []
 
@@ -336,7 +336,7 @@ def detect_layout_matches(
                     records[first],
                     records[second],
                     transform,
-                    max_start_perturbation,
+                    max_start_displacement,
                 ),
             )
         )

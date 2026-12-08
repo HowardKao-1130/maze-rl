@@ -56,8 +56,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--max-cell-differences",
         type=int,
-        default=4,
-        help="Maximum wall-grid cell differences for a near match (default: 4).",
+        default=10,
+        help="Maximum wall-grid cell differences for a near match (default: 10).",
     )
     parser.add_argument(
         "--probe-count",
@@ -66,11 +66,11 @@ def parse_args() -> argparse.Namespace:
         help="Sampled cells per signature used for near-match screening.",
     )
     parser.add_argument(
-        "--max-start-perturbation",
+        "--max-start-displacement",
         type=int,
         default=1,
         help=(
-            "Maximum Manhattan distance for an initial-position perturbation "
+            "Maximum Manhattan distance for an initial-position displacement "
             "(default: 1)."
         ),
     )
@@ -202,7 +202,35 @@ def _print_report(
         f"{summary['d4_pairs']} D4-equivalent, "
         f"{summary['near_pairs']} near."
     )
-    matches = report["matches"]
+    d4_matches = [
+        match
+        for match in report["matches"]
+        if match["kind"] == "d4"
+    ]
+    if d4_matches:
+        affected_layouts = {
+            (match["first"]["source"], match["first"]["layout_index"])
+            for match in d4_matches
+        }
+        affected_layouts.update(
+            (match["second"]["source"], match["second"]["layout_index"])
+            for match in d4_matches
+        )
+        print(
+            "ATTENTION: "
+            f"{len(d4_matches)} non-identity D4-equivalent pairs across "
+            f"{len(affected_layouts)} layouts; these may create redundant "
+            "augmentation variants."
+        )
+    matches = sorted(
+        report["matches"],
+        key=lambda match: (
+            {"d4": 0, "exact": 1, "near": 2}[match["kind"]],
+            match["first"]["source"],
+            match["first"]["layout_index"],
+            match["second"]["layout_index"],
+        ),
+    )
     max_printed_matches = 1000
     for match in matches[:max_printed_matches]:
         first = match["first"]
@@ -238,9 +266,9 @@ def main() -> None:
         raise SystemExit("--max-cell-differences must be non-negative.")
     if args.probe_count <= 0:
         raise SystemExit("--probe-count must be positive.")
-    if args.max_start_perturbation < 0:
+    if args.max_start_displacement < 0:
         raise SystemExit(
-            "--max-start-perturbation must be non-negative."
+            "--max-start-displacement must be non-negative."
         )
     if args.failure_log is not None:
         paths = [args.failure_log]
@@ -252,7 +280,7 @@ def main() -> None:
         records,
         max_cell_differences=args.max_cell_differences,
         probe_count=args.probe_count,
-        max_start_perturbation=args.max_start_perturbation,
+        max_start_displacement=args.max_start_displacement,
         exhaustive=args.exhaustive,
     )
     report = _report(

@@ -32,7 +32,7 @@ class TaskVariant:
     reversed_endpoints: bool
     source_path_length: int
     optimal_path_length: int
-    perturbation_index: int | None = None
+    layout_change_index: int | None = None
     wall_additions: int = 0
     wall_removals: int = 0
 
@@ -159,7 +159,7 @@ def _spatial_variants_for_base(base: TaskVariant) -> list[TaskVariant]:
                 reversed_endpoints=reversed_endpoints,
                 source_path_length=base.source_path_length,
                 optimal_path_length=base.optimal_path_length,
-                perturbation_index=base.perturbation_index,
+                layout_change_index=base.layout_change_index,
                 wall_additions=base.wall_additions,
                 wall_removals=base.wall_removals,
             )
@@ -202,25 +202,27 @@ def canonical_layout_key(
     return min(candidates)
 
 
-def generate_perturbed_variants(
+def generate_layout_change_variants(
     task: MazeTask,
     count: int,
     *,
     rng: np.random.Generator,
-    max_edits: int = 4,
+    max_layout_cell_changes: int = 4,
     max_attempts: int = 100,
     add_probability: float = 0.5,
     max_path_increase: int | None = None,
 ) -> list[TaskVariant]:
-    """Generate wall perturbations whose path length never decreases.
+    """Generate layout cell changes whose path length never decreases.
 
-    Each perturbation starts from the original task. Invalid candidates are
+    Each layout change starts from the original task. Invalid candidates are
     rejected, so the returned count can be lower than ``count``.
     """
     if count < 0:
         raise ValueError("count must be non-negative.")
-    if max_edits <= 0 or max_attempts <= 0:
-        raise ValueError("max_edits and max_attempts must be positive.")
+    if max_layout_cell_changes <= 0 or max_attempts <= 0:
+        raise ValueError(
+            "max_layout_cell_changes and max_attempts must be positive."
+        )
     if not 0 <= add_probability <= 1:
         raise ValueError("add_probability must be between 0 and 1.")
     if max_path_increase is not None and max_path_increase < 0:
@@ -231,16 +233,16 @@ def generate_perturbed_variants(
     variants: list[TaskVariant] = []
     height, width = source_layout.shape
 
-    for perturbation_index in range(count):
+    for layout_change_index in range(count):
         layout = np.array(source_layout, copy=True)
-        edited_positions: set[Position] = set()
+        changed_positions: set[Position] = set()
         rejected_positions: set[Position] = set()
         additions = 0
         removals = 0
         path_length = source_path_length
 
         for _ in range(max_attempts):
-            if additions + removals >= max_edits:
+            if additions + removals >= max_layout_cell_changes:
                 break
 
             add_candidates = [
@@ -249,7 +251,7 @@ def generate_perturbed_variants(
                 for column in range(width)
                 if layout[row, column] == 0
                 and (row, column) not in {task.start, task.goal}
-                and (row, column) not in edited_positions
+                and (row, column) not in changed_positions
                 and (row, column) not in rejected_positions
             ]
             remove_candidates = [
@@ -257,7 +259,7 @@ def generate_perturbed_variants(
                 for row in range(height)
                 for column in range(width)
                 if layout[row, column] == 1
-                and (row, column) not in edited_positions
+                and (row, column) not in changed_positions
                 and (row, column) not in rejected_positions
             ]
             if not add_candidates and not remove_candidates:
@@ -302,14 +304,14 @@ def generate_perturbed_variants(
                 rejected_positions.add(position)
                 continue
 
-            edited_positions.add(position)
+            changed_positions.add(position)
             path_length = int(candidate_path_length)
             if new_value == 1:
                 additions += 1
             else:
                 removals += 1
 
-        if not edited_positions:
+        if not changed_positions:
             continue
         variants.append(
             TaskVariant(
@@ -320,7 +322,7 @@ def generate_perturbed_variants(
                 reversed_endpoints=False,
                 source_path_length=source_path_length,
                 optimal_path_length=path_length,
-                perturbation_index=perturbation_index,
+                layout_change_index=layout_change_index,
                 wall_additions=additions,
                 wall_removals=removals,
             )
@@ -331,16 +333,18 @@ def generate_perturbed_variants(
 def augment_task(
     task: MazeTask,
     *,
-    perturbation_count: int = 0,
+    layout_change_variant_count: int = 0,
     rng: np.random.Generator | None = None,
-    max_edits: int = 4,
+    max_layout_cell_changes: int = 4,
     max_attempts: int = 100,
     add_probability: float = 0.5,
     max_path_increase: int | None = None,
 ) -> list[TaskVariant]:
-    """Generate perturbations first, then the full spatial/reversal orbit."""
-    if perturbation_count and rng is None:
-        raise ValueError("rng is required when generating perturbations.")
+    """Generate layout changes first, then the spatial/reversal orbit."""
+    if layout_change_variant_count and rng is None:
+        raise ValueError(
+            "rng is required when generating layout change variants."
+        )
 
     source_path_length = _validate_task(task)
     base = TaskVariant(
@@ -353,13 +357,13 @@ def augment_task(
         optimal_path_length=source_path_length,
     )
     bases = [base]
-    if perturbation_count:
+    if layout_change_variant_count:
         bases.extend(
-            generate_perturbed_variants(
+            generate_layout_change_variants(
                 task,
-                perturbation_count,
+                layout_change_variant_count,
                 rng=rng,
-                max_edits=max_edits,
+                max_layout_cell_changes=max_layout_cell_changes,
                 max_attempts=max_attempts,
                 add_probability=add_probability,
                 max_path_increase=max_path_increase,
