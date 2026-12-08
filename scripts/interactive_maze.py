@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -20,6 +21,42 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
+
+import matplotlib
+
+
+def _configure_interactive_backend() -> None:
+    """Prefer a GUI backend when the process has access to a display.
+
+    Matplotlib is often configured globally for headless plot generation. The
+    interactive editor should still choose a GUI backend for an ordinary
+    desktop invocation, while preserving an explicit ``MPLBACKEND`` setting
+    and keeping imports safe in headless test environments.
+    """
+    if os.environ.get("MPLBACKEND"):
+        return
+    if not (
+        os.environ.get("DISPLAY")
+        or os.environ.get("WAYLAND_DISPLAY")
+    ):
+        return
+    try:
+        from matplotlib._c_internal_utils import display_is_valid
+    except ImportError:
+        has_display = True
+    else:
+        has_display = display_is_valid()
+    if not has_display:
+        return
+    try:
+        matplotlib.use("QtAgg")
+    except (ImportError, RuntimeError):
+        # Let Matplotlib retain its configured backend. The canvas timer below
+        # also works with other interactive Matplotlib backends.
+        return
+
+
+_configure_interactive_backend()
 
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button, RadioButtons, Slider, TextBox
@@ -36,6 +73,7 @@ from scripts.evaluate import (
     load_checkpoint,
 )
 from scripts.run_layout import (
+    FINETUNING_PHASE,
     TRAINING_PHASE,
     iter_run_directories,
     run_checkpoint_path,
@@ -89,6 +127,10 @@ class AvailableAgent:
     tier: str
     checkpoint: Path
     model_variant: str = "unknown"
+    dataset_name: str = "unknown"
+    phase: str = TRAINING_PHASE
+    run_id: str = "unknown"
+    parent_checkpoint: str | None = None
 
     @property
     def version(self) -> str:
@@ -161,10 +203,13 @@ def discover_available_agents(
 
     Dataset directories are discovered rather than hard-coded. Without an
     algorithm filter, the highest numbered version is selected for each target
-    algorithm. With a filter, every completed version of that algorithm is
-    returned. Incomplete training runs are ignored.
+    algorithm. With a filter, every completed dataset/phase lineage of that
+    algorithm is returned. Incomplete runs are ignored, and repeated runs for
+    one lineage are reduced to the latest completed run.
     """
-    candidates: list[tuple[str, str, str, str, Path, Path]] = []
+    candidates: list[
+        tuple[str, str, str, str, str, Path, Path, dict]
+    ] = []
     runs_root = repo_root / "runs" / "dnn"
     for dataset_root in sorted(runs_root.iterdir() if runs_root.is_dir() else []):
         if not dataset_root.is_dir():
@@ -177,7 +222,6 @@ def discover_available_agents(
         for run_dir, manifest in iter_run_directories(
             runs_root,
             dataset_name=dataset_name,
-            phase=TRAINING_PHASE,
         ):
             candidate_algorithm = manifest.get("algorithm")
             if candidate_algorithm not in TARGET_ALGORITHMS:
@@ -204,25 +248,60 @@ def discover_available_agents(
                     version,
                     dataset_name,
                     str(manifest.get("model_variant", "unknown")),
+                    str(manifest.get("phase", TRAINING_PHASE)),
                     run_dir,
                     checkpoint,
+                    manifest,
                 )
             )
+
+    selected_candidates: dict[
+        tuple[str, str, str, str, str],
+        tuple[str, str, str, str, str, Path, Path, dict],
+    ] = {}
+    for candidate in candidates:
+        (
+            candidate_algorithm,
+            version,
+            dataset_name,
+            model_variant,
+            phase,
+            run_dir,
+            _checkpoint,
+            _manifest,
+        ) = candidate
+        key = (
+            candidate_algorithm,
+            version,
+            dataset_name,
+            model_variant,
+            phase,
+        )
+        current = selected_candidates.get(key)
+        if current is None or (
+            _candidate_run_sort_key(candidate)
+            > _candidate_run_sort_key(current)
+        ):
+            selected_candidates[key] = candidate
+    candidates = list(selected_candidates.values())
 
     if algorithm is None:
         latest_by_algorithm: dict[
             str,
-            tuple[str, str, str, str, Path, Path],
+            tuple[str, str, str, str, str, Path, Path, dict],
         ] = {}
         for candidate in candidates:
-            candidate_algorithm, version, dataset_name, _, run_dir, _ = candidate
+            candidate_algorithm = candidate[0]
             current = latest_by_algorithm.get(candidate_algorithm)
-            if current is None or _version_sort_key(candidate) > _version_sort_key(current):
+            if current is None or (
+                _version_sort_key(candidate)
+                > _version_sort_key(current)
+            ):
                 latest_by_algorithm[candidate_algorithm] = candidate
         candidates = list(latest_by_algorithm.values())
 
     duplicate_versions: dict[tuple[str, str], int] = {}
-    for candidate_algorithm, version, _dataset_name, _variant, _run_dir, _checkpoint in candidates:
+    for candidate_algorithm, version, *_rest in candidates:
         key = (candidate_algorithm, version)
         duplicate_versions[key] = duplicate_versions.get(key, 0) + 1
 
@@ -233,12 +312,19 @@ def discover_available_agents(
         version,
         dataset_name,
         model_variant,
+        phase,
         run_dir,
         checkpoint,
+        manifest,
     ) in candidates:
         label = version
-        if duplicate_versions[(candidate_algorithm, version)] > 1:
+        if (
+            duplicate_versions[(candidate_algorithm, version)] > 1
+            or phase == FINETUNING_PHASE
+        ):
             label = f"{version}_{_dataset_descriptor(dataset_name, version)}"
+        if phase == FINETUNING_PHASE:
+            label = f"{label}_finetuned"
         name = f"{candidate_algorithm}_{label}"
         if name in used_names:
             suffix = 2
@@ -253,6 +339,10 @@ def discover_available_agents(
                 tier=name[len(candidate_algorithm) + 1 :],
                 checkpoint=checkpoint,
                 model_variant=model_variant,
+                dataset_name=dataset_name,
+                phase=phase,
+                run_id=str(manifest.get("run_id", run_dir.name)),
+                parent_checkpoint=_parent_checkpoint(manifest),
             )
         )
 
@@ -275,10 +365,38 @@ def _dataset_version(dataset_name: str) -> str | None:
 
 
 def _version_sort_key(
-    candidate: tuple[str, str, str, str, Path, Path],
+    candidate: tuple[str, str, str, str, str, Path, Path, dict],
 ) -> tuple[int, int, str]:
-    _algorithm, version, dataset_name, _variant, run_dir, _checkpoint = candidate
+    (
+        _algorithm,
+        version,
+        dataset_name,
+        _variant,
+        _phase,
+        run_dir,
+        _checkpoint,
+        _manifest,
+    ) = candidate
     return int(version[1:]), run_dir.stat().st_mtime_ns, dataset_name
+
+
+def _candidate_run_sort_key(
+    candidate: tuple[str, str, str, str, str, Path, Path, dict],
+) -> tuple[int, str]:
+    run_dir = candidate[5]
+    return run_dir.stat().st_mtime_ns, run_dir.name
+
+
+def _parent_checkpoint(manifest: dict) -> str | None:
+    initialization = manifest.get("initialization")
+    if not isinstance(initialization, dict):
+        return None
+    parent_checkpoint = initialization.get("parent_checkpoint")
+    return (
+        parent_checkpoint
+        if isinstance(parent_checkpoint, str)
+        else None
+    )
 
 
 def _version_label_sort_key(version: str) -> tuple[int, str]:
@@ -717,8 +835,6 @@ class InteractiveMazeApp:
                 )
             )
 
-        self._install_qt_timer()
-
         self.status_text = self.figure.text(
             0.04,
             0.965,
@@ -1010,32 +1126,8 @@ class InteractiveMazeApp:
         )
         self._preload_agents()
 
-    def _install_qt_timer(self) -> None:
-        try:
-            from matplotlib.backends.qt_compat import (
-                QtCore,
-                QtWidgets,
-            )
-        except ImportError as error:
-            raise RuntimeError(
-                "The interactive maze requires a Qt Matplotlib backend "
-                "for its inference timer. Start it with QtAgg."
-            ) from error
-
-        window = getattr(
-            self.figure.canvas.manager,
-            "window",
-            None,
-        )
-        app = QtWidgets.QApplication.instance()
-        if window is None or app is None:
-            raise RuntimeError(
-                "The interactive maze requires a Qt Matplotlib backend "
-                "for its inference timer. Start it with QtAgg."
-            )
-        self.qt_core = QtCore
-        self.qt_app = app
-        self.qt_timer_parent = window
+    def _process_gui_events(self) -> None:
+        self.figure.canvas.flush_events()
 
     def _load_agent(
         self,
@@ -1198,12 +1290,12 @@ class InteractiveMazeApp:
             "Loading selected completed agents..."
         )
         self.figure.canvas.draw_idle()
-        self.qt_app.processEvents()
+        self._process_gui_events()
         for state in self.panel_states:
             if state.option is None:
                 continue
             self._set_panel_title(state, "Loading")
-            self.qt_app.processEvents()
+            self._process_gui_events()
             environment = MazeEnv.from_arrays(
                 self.maze.copy(),
                 self.start,
@@ -1327,6 +1419,11 @@ class InteractiveMazeApp:
             "algorithm": option.algorithm,
             "version": option.version,
             "checkpoint": str(option.checkpoint),
+            "dataset": option.dataset_name,
+            "phase": option.phase,
+            "model_variant": option.model_variant,
+            "run_id": option.run_id,
+            "parent_checkpoint": option.parent_checkpoint,
         }
 
     def _record_panel_outcome(
@@ -1923,7 +2020,7 @@ class InteractiveMazeApp:
             "Starting inference in the available agent panels..."
         )
         self.figure.canvas.draw_idle()
-        self.qt_app.processEvents()
+        self._process_gui_events()
 
         active_runs = 0
         for state in self.panel_states:
@@ -1971,7 +2068,7 @@ class InteractiveMazeApp:
         self.status_text.set_text(
             ""
         )
-        self.qt_app.processEvents()
+        self._process_gui_events()
         if active_runs == 0:
             self.status_text.set_text(
                 "No completed target agents are available yet."
@@ -1980,13 +2077,10 @@ class InteractiveMazeApp:
             self.figure.canvas.draw_idle()
             return
 
-        self.inference_timer = self.qt_core.QTimer(
-            self.qt_timer_parent
+        self.inference_timer = self.figure.canvas.new_timer(
+            interval=self._animation_interval()
         )
-        self.inference_timer.setInterval(self._animation_interval())
-        self.inference_timer.timeout.connect(
-            self._advance_inference
-        )
+        self.inference_timer.add_callback(self._advance_inference)
         self.inference_timer.start()
         self.figure.canvas.draw_idle()
 

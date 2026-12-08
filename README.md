@@ -14,6 +14,13 @@ configurable:
 python scripts/interactive_maze.py
 ```
 
+The editor uses the active Matplotlib GUI backend. If Matplotlib is configured
+for headless plotting, launch it explicitly with QtAgg:
+
+```bash
+MPLBACKEND=QtAgg python scripts/interactive_maze.py
+```
+
 On startup, each algorithm uses its latest completed dataset version. Dataset
 directories beginning with `v<version>` are supported, including versions
 beyond `v3`. To inspect every completed version of one algorithm, pass its
@@ -34,8 +41,10 @@ frame.
 
 When multiple checkpoints exist for the same version, their dataset suffixes
 are included in the panel labels, such as `v4_handcrafted_augmented` and
-`v4_handcrafted_mixed_es`. If an algorithm has no completed checkpoint, its
-panel remains reserved and says `Training not complete`. Build the source layout
+`v4_handcrafted_mixed_es`. Completed fine-tuning runs are shown separately with
+a `_finetuned` suffix and retain their parent checkpoint metadata. If an
+algorithm has no completed checkpoint, its panel remains reserved and says
+`Training not complete`. Build the source layout
 by choosing Wall, Start, or Goal mode. In Wall mode, click a cell to toggle it;
 drag from an empty cell to paint walls or from a wall cell to erase them. The
 temporary Fill walls button fills every editable cell at once.

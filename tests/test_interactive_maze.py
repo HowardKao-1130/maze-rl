@@ -344,6 +344,89 @@ def test_discover_available_agents_lists_all_versions_for_algorithm(
     ]
 
 
+def test_discover_available_agents_includes_finetuning_lineages(
+    tmp_path,
+):
+    base_dir = (
+        tmp_path
+        / "runs"
+        / "dnn"
+        / "v3_base"
+        / "training"
+        / "ppo"
+        / "cnn-residual-l4"
+        / "run-base"
+    )
+    augmented_dir = (
+        tmp_path
+        / "runs"
+        / "dnn"
+        / "v4_handcrafted_augmented"
+        / "finetuning"
+        / "ppo"
+        / "cnn-residual-l4"
+        / "run-augmented"
+    )
+    mixed_dir = (
+        tmp_path
+        / "runs"
+        / "dnn"
+        / "v4_handcrafted_mixed_es"
+        / "finetuning"
+        / "ppo"
+        / "cnn-residual-l4"
+        / "run-mixed"
+    )
+    for run_dir, dataset_name, phase, parent_checkpoint in (
+        (base_dir, "v3_base", "training", None),
+        (
+            augmented_dir,
+            "v4_handcrafted_augmented",
+            "finetuning",
+            str(base_dir / "best_checkpoint.pt"),
+        ),
+        (
+            mixed_dir,
+            "v4_handcrafted_mixed_es",
+            "finetuning",
+            str(base_dir / "best_checkpoint.pt"),
+        ),
+    ):
+        run_dir.mkdir(parents=True)
+        (run_dir / "best_checkpoint.pt").touch()
+        initialization = (
+            {"mode": "checkpoint", "parent_checkpoint": parent_checkpoint}
+            if parent_checkpoint is not None
+            else "unknown"
+        )
+        (run_dir / "run.json").write_text(
+            json.dumps(
+                {
+                    "status": "early_stopped",
+                    "phase": phase,
+                    "algorithm": "ppo",
+                    "dataset": {"name": dataset_name},
+                    "model_variant": "cnn-residual-l4",
+                    "run_id": run_dir.name,
+                    "initialization": initialization,
+                }
+            )
+        )
+
+    agents = discover_available_agents(tmp_path, algorithm="ppo")
+
+    assert [agent.name for agent in agents] == [
+        "ppo_v3",
+        "ppo_v4_handcrafted_augmented_finetuned",
+        "ppo_v4_handcrafted_mixed_es_finetuned",
+    ]
+    assert agents[1].dataset_name == "v4_handcrafted_augmented"
+    assert agents[1].phase == "finetuning"
+    assert agents[1].parent_checkpoint == str(
+        base_dir / "best_checkpoint.pt"
+    )
+
+
 def test_load_random_v3_task_uses_requested_split(tmp_path):
     dataset_dir = (
         tmp_path
