@@ -197,6 +197,8 @@ def repair_run(
     if state:
         state_metadata = state.setdefault("metadata", {})
         state_metadata["initial_checkpoint"] = str(parent_checkpoint)
+        state_metadata["phase"] = FINETUNING_PHASE
+        state_metadata["run_id"] = target_dir.name.split("__", 1)[0]
         _save_state(target_state_path, state)
 
     updated_summary = _update_summary(
@@ -224,6 +226,34 @@ def repair_run(
     return target_dir, moved_orphans
 
 
+def refresh_finetuning_state_metadata(runs_root: Path) -> int:
+    """Add current run identity fields to repaired serialized states."""
+    refreshed = 0
+    for manifest_path in (runs_root / "dnn").glob(
+        "v4_*/finetuning/**/run.json"
+    ):
+        run_dir = manifest_path.parent
+        manifest = load_run_manifest(run_dir)
+        state_path = run_dir / "training_state.pt"
+        initialization = manifest.get("initialization") or {}
+        if (
+            not state_path.is_file()
+            or manifest.get("phase") != FINETUNING_PHASE
+            or initialization.get("mode") != "checkpoint"
+        ):
+            continue
+        state = _load_state(state_path)
+        metadata = state.setdefault("metadata", {})
+        metadata["phase"] = FINETUNING_PHASE
+        metadata["run_id"] = run_dir.name.split("__", 1)[0]
+        parent_checkpoint = initialization.get("parent_checkpoint")
+        if isinstance(parent_checkpoint, str):
+            metadata["initial_checkpoint"] = parent_checkpoint
+        _save_state(state_path, state)
+        refreshed += 1
+    return refreshed
+
+
 def discover_v4_training_runs(runs_root: Path) -> list[Path]:
     runs = []
     for manifest_path in (runs_root / "dnn").glob("v4_*/training/**/run.json"):
@@ -240,11 +270,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--runs-root", type=Path, default=Path("runs"))
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument(
+        "--refresh-state-metadata",
+        action="store_true",
+        help="Update phase and run identity in repaired training states.",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.refresh_state_metadata:
+        count = refresh_finetuning_state_metadata(args.runs_root)
+        print(f"Refreshed {count} fine-tuning state(s).")
+        return 0
+
     runs = discover_v4_training_runs(args.runs_root)
     if not runs:
         print("No v4 training runs found.")

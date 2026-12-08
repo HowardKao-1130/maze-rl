@@ -125,3 +125,5 @@ def test_repair_moves_finetuning_and_reconciles_orphans(tmp_path):
     assert state["metadata"]["initial_checkpoint"] == str(
         parent / "best_checkpoint.pt"
     )
+    assert state["metadata"]["phase"] == "finetuning"
+    assert state["metadata"]["run_id"] == "run-child"
