@@ -83,6 +83,49 @@ quotas are exact but individual layouts may contribute fewer tasks.
 
 ## Constructive generation
 
+### Step 1: plan and review backbone support
+
+For the two-stage workflow, first build a backbone plan. The planner searches
+for up to `K` D4-unique backbones for every requested `(O,D)` pair and writes
+both a human-readable JSON report and an NPZ backbone store:
+
+```bash
+python scripts/plan_constructive_dataset.py \
+  --output /tmp/constructive-plan \
+  --bucket-quotas 'train=0=100,1-2=100,3-5=100,6+=100' \
+  --bucket-quotas 'validation=0=20,1-2=20,3-5=20,6+=20' \
+  --bucket-quotas 'test=0=20,1-2=20,3-5=20,6+=20' \
+  --backbones-per-pair 8 \
+  --candidate-attempts-per-pair 64 \
+  --seed 42
+```
+
+Inspect `/tmp/constructive-plan.json` before generation. Each pair is marked
+`verified`, `partial`, or `not_found_within_budget`, with its successful
+backbone indices and search diagnostics. A missing pair is not treated as
+mathematically impossible; it means the current bounded search did not find
+one. The review loop can increase search budget, increase `K`, remove
+unsupported pairs, or reallocate quotas before the generation stage.
+
+The planner also writes a balanced starting allocation in
+`<output>_pair_quotas.json`. Review or edit that file, then run step 2:
+
+```bash
+python scripts/generate_from_constructive_plan.py \
+  --plan /tmp/constructive-plan.json \
+  --pair-quotas /tmp/constructive-plan_pair_quotas.json \
+  --output-dir data/datasets/reviewed_constructive \
+  --bucket-quotas 'train=0=100,1-2=100,3-5=100,6+=100' \
+  --bucket-quotas 'validation=0=20,1-2=20,3-5=20,6+=20' \
+  --bucket-quotas 'test=0=20,1-2=20,3-5=20,6+=20' \
+  --seed 42
+```
+
+Step 2 uses only verified backbones in the reviewed plan, assigns pair quotas
+across those backbones as evenly as possible, and keeps exact D4-canonical
+layout deduplication. If no allocation file is supplied, it uses the balanced
+allocation automatically.
+
 For exact backbone-controlled tasks, use constructive mode. It samples an
 opposing-step value within the requested bucket, chooses a compatible
 Manhattan distance, constructs a self-avoiding backbone with
@@ -110,6 +153,22 @@ python scripts/generate_difficulty_dataset.py \
 `independent` is useful for scattered wall fragments; `regions` creates
 connected side areas and detours; `both` applies both decoration families.
 Completed layouts are deduplicated using their D4-canonical layout identity.
+
+For per-variant recipe sampling, provide explicit odds:
+
+```bash
+--decoration-recipe-weights \
+  'none=0.10,independent=0.25,regions=0.25,both=0.40'
+```
+
+The independent opening probability, region growth probability, number of
+region attempts, and maximum region size can each be given a minimum and
+maximum. Values are sampled per variant or per region within those bounds.
+For example, `--decoration-open-probability-min 0.1
+--decoration-open-probability-max 1.0` includes the fully proposed regime.
+Every proposed opening is still accepted only when BFS preserves the target
+optimal path length; `p=1` therefore does not force a shortcut or invalidate
+the difficulty metric.
 
 Constructive generation reports two progress phases. During catalog building,
 messages show the current bucket, opposing-step value, and Manhattan distance

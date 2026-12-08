@@ -1,0 +1,176 @@
+"""Build a human-reviewable constructive maze backbone plan."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = REPO_ROOT / "src"
+for import_root in (REPO_ROOT, SRC_ROOT):
+    if str(import_root) not in sys.path:
+        sys.path.insert(0, str(import_root))
+
+from maze_rl.maze.constructive import (
+    ConstructiveConfig,
+    parse_decoration_recipe_weights,
+)
+from maze_rl.maze.constructive_plan import (
+    build_constructive_plan,
+    default_pair_quotas,
+    save_constructive_plan,
+)
+from maze_rl.maze.difficulty import parse_bucket_quotas
+
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Search constructive maze backbones and write a reviewable plan."
+        )
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="Output prefix for plan.json and plan.npz.",
+    )
+    parser.add_argument(
+        "--bucket-quotas",
+        action="append",
+        required=True,
+        metavar="SPLIT=SPEC",
+        help=(
+            "Split quotas used to collect requested buckets, for example "
+            "train=0=100,1-2=100,6+=100. Repeat for validation/test."
+        ),
+    )
+    parser.add_argument("--height", type=int, default=11)
+    parser.add_argument("--width", type=int, default=11)
+    parser.add_argument("--backbones-per-pair", type=int, default=4)
+    parser.add_argument(
+        "--candidate-attempts-per-pair",
+        type=int,
+        default=32,
+        help="Maximum randomized backbone candidates searched per pair.",
+    )
+    parser.add_argument("--decoration-mode", choices=("none", "independent", "regions", "both"), default="both")
+    parser.add_argument("--decoration-recipe-weights")
+    parser.add_argument("--decoration-open-probability", type=float, default=0.25)
+    parser.add_argument("--decoration-open-probability-min", type=float)
+    parser.add_argument("--decoration-open-probability-max", type=float)
+    parser.add_argument("--region-growth-probability", type=float, default=0.35)
+    parser.add_argument("--region-growth-probability-min", type=float)
+    parser.add_argument("--region-growth-probability-max", type=float)
+    parser.add_argument("--region-attempts", type=int, default=24)
+    parser.add_argument("--region-attempts-min", type=int)
+    parser.add_argument("--region-attempts-max", type=int)
+    parser.add_argument("--max-region-size", type=int, default=12)
+    parser.add_argument("--max-region-size-min", type=int)
+    parser.add_argument("--max-region-size-max", type=int)
+    parser.add_argument("--endpoint-attempts", type=int, default=128)
+    parser.add_argument("--path-search-budget", type=int, default=50_000)
+    parser.add_argument("--template-attempts", type=int, default=8)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+
+    split_specs: dict[str, dict[str, int]] = {}
+    for item in args.bucket_quotas:
+        if "=" not in item:
+            parser.error("Use SPLIT=BUCKET_SPEC, for example train=0=100,6+=20.")
+        split, spec = item.split("=", 1)
+        if not split.strip():
+            parser.error("Split name cannot be empty.")
+        try:
+            split_specs[split.strip()] = parse_bucket_quotas(spec)
+        except ValueError as error:
+            parser.error(str(error))
+    args.split_quotas = split_specs
+    return args
+
+
+def main() -> None:
+    args = _parse_args()
+    bucket_labels = list(
+        dict.fromkeys(
+            label
+            for quotas in args.split_quotas.values()
+            for label in quotas
+        )
+    )
+
+    def progress(event: dict[str, object]) -> None:
+        if event.get("phase") != "plan":
+            return
+        print(
+            f"pair={event['pair']} "
+            f"({event['pair_index']}/{event['pair_count']}) "
+            f"backbones={event['verified_backbones']}/"
+            f"{event['requested_backbones']} "
+            f"attempt={event['attempt']}/{event['attempt_count']}",
+            end="\r",
+            flush=True,
+        )
+
+    plan = build_constructive_plan(
+        bucket_labels=bucket_labels,
+        height=args.height,
+        width=args.width,
+        seed=args.seed,
+        backbones_per_pair=args.backbones_per_pair,
+        candidate_attempts_per_pair=args.candidate_attempts_per_pair,
+        config=ConstructiveConfig(
+            decoration_mode=args.decoration_mode,
+            decoration_recipe_weights=(
+                parse_decoration_recipe_weights(args.decoration_recipe_weights)
+                if args.decoration_recipe_weights
+                else None
+            ),
+            decoration_open_probability=args.decoration_open_probability,
+            decoration_open_probability_min=args.decoration_open_probability_min,
+            decoration_open_probability_max=args.decoration_open_probability_max,
+            region_growth_probability=args.region_growth_probability,
+            region_growth_probability_min=args.region_growth_probability_min,
+            region_growth_probability_max=args.region_growth_probability_max,
+            region_attempts=args.region_attempts,
+            region_attempts_min=args.region_attempts_min,
+            region_attempts_max=args.region_attempts_max,
+            max_region_size=args.max_region_size,
+            max_region_size_min=args.max_region_size_min,
+            max_region_size_max=args.max_region_size_max,
+            endpoint_attempts=args.endpoint_attempts,
+            path_search_budget=args.path_search_budget,
+            template_attempts=args.template_attempts,
+        ),
+        progress_callback=progress,
+    )
+    print()
+    json_path, npz_path = save_constructive_plan(plan, args.output)
+    print(f"pairs: {plan.pair_count}")
+    print(f"verified backbones: {plan.backbone_count}")
+    print(f"plan_json: {json_path}")
+    print(f"plan_npz: {npz_path}")
+    allocation_path = args.output.with_name(
+        f"{args.output.stem}_pair_quotas.json"
+    )
+    allocation = {}
+    allocation_warnings = []
+    for split, quotas in args.split_quotas.items():
+        try:
+            allocation[split] = default_pair_quotas(plan, quotas)
+        except ValueError as error:
+            allocation[split] = {}
+            allocation_warnings.append(f"{split}: {error}")
+    allocation_path.write_text(
+        json.dumps(allocation, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"pair_quotas_template: {allocation_path}")
+    for warning in allocation_warnings:
+        print(f"allocation_warning: {warning}")
+
+
+if __name__ == "__main__":
+    main()
+

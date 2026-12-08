@@ -21,6 +21,7 @@ from maze_rl.maze.optimization_bounds import certified_induced_path_bounds
 
 Position = tuple[int, int]
 _DIRECTIONS = ((-1, 0), (1, 0), (0, -1), (0, 1))
+_DECORATION_MODES = {"none", "independent", "regions", "both"}
 
 
 @dataclass(frozen=True)
@@ -28,13 +29,45 @@ class ConstructiveConfig:
     """Controls for path construction and non-backbone decoration."""
 
     decoration_mode: str = "both"
+    decoration_recipe_weights: tuple[tuple[str, float], ...] | None = None
     decoration_open_probability: float = 0.25
+    decoration_open_probability_min: float | None = None
+    decoration_open_probability_max: float | None = None
     region_growth_probability: float = 0.35
+    region_growth_probability_min: float | None = None
+    region_growth_probability_max: float | None = None
     region_attempts: int = 24
+    region_attempts_min: int | None = None
+    region_attempts_max: int | None = None
     max_region_size: int = 12
+    max_region_size_min: int | None = None
+    max_region_size_max: int | None = None
     endpoint_attempts: int = 128
     path_search_budget: int = 50_000
     template_attempts: int = 8
+
+
+def parse_decoration_recipe_weights(
+    spec: str,
+) -> tuple[tuple[str, float], ...]:
+    """Parse ``none=0.1,independent=0.3,regions=0.2,both=0.4``."""
+
+    entries: list[tuple[str, float]] = []
+    for item in spec.split(","):
+        if "=" not in item:
+            raise ValueError(
+                f"Invalid decoration recipe weight {item!r}; use mode=weight."
+            )
+        mode, raw_weight = item.split("=", 1)
+        mode = mode.strip()
+        try:
+            weight = float(raw_weight.strip())
+        except ValueError as error:
+            raise ValueError(f"Invalid decoration recipe weight: {item!r}") from error
+        entries.append((mode, weight))
+    if not entries:
+        raise ValueError("Decoration recipe weights cannot be empty.")
+    return tuple(entries)
 
 
 def _neighbors(position: Position, height: int, width: int):
@@ -264,6 +297,54 @@ def _preserves_target(
     return shortest_path_length(maze, start, goal) == target_length
 
 
+def _sample_float_range(
+    rng: np.random.Generator,
+    value: float,
+    minimum: float | None,
+    maximum: float | None,
+) -> float:
+    lower = value if minimum is None else minimum
+    upper = value if maximum is None else maximum
+    if not 0 <= lower <= upper <= 1:
+        raise ValueError("Decoration probability ranges must be within [0, 1].")
+    return float(lower if lower == upper else rng.uniform(lower, upper))
+
+
+def _sample_int_range(
+    rng: np.random.Generator,
+    value: int,
+    minimum: int | None,
+    maximum: int | None,
+) -> int:
+    lower = value if minimum is None else minimum
+    upper = value if maximum is None else maximum
+    if lower <= 0 or upper < lower:
+        raise ValueError("Decoration integer ranges must be positive and ordered.")
+    return int(lower if lower == upper else rng.integers(lower, upper + 1))
+
+
+def _choose_decoration_mode(
+    rng: np.random.Generator,
+    config: ConstructiveConfig,
+) -> str:
+    if config.decoration_recipe_weights is None:
+        mode = config.decoration_mode
+        if mode not in _DECORATION_MODES:
+            raise ValueError(f"Unknown decoration mode: {mode}")
+        return mode
+    modes = [mode for mode, _ in config.decoration_recipe_weights]
+    weights = np.asarray(
+        [weight for _, weight in config.decoration_recipe_weights],
+        dtype=np.float64,
+    )
+    if not modes or any(mode not in _DECORATION_MODES for mode in modes):
+        raise ValueError("Decoration recipe weights contain an unknown mode.")
+    if any(weight < 0 for weight in weights) or not weights.sum():
+        raise ValueError("Decoration recipe weights must have positive mass.")
+    weights /= weights.sum()
+    return str(rng.choice(modes, p=weights))
+
+
 def _decorate_independent(
     maze: np.ndarray,
     path_cells: set[Position],
@@ -337,13 +418,31 @@ def _decorate_regions(
     config: ConstructiveConfig,
 ) -> int:
     accepted = 0
-    for _ in range(config.region_attempts):
+    attempts = _sample_int_range(
+        rng,
+        config.region_attempts,
+        config.region_attempts_min,
+        config.region_attempts_max,
+    )
+    for _ in range(attempts):
+        growth_probability = _sample_float_range(
+            rng,
+            config.region_growth_probability,
+            config.region_growth_probability_min,
+            config.region_growth_probability_max,
+        )
+        max_region_size = _sample_int_range(
+            rng,
+            config.max_region_size,
+            config.max_region_size_min,
+            config.max_region_size_max,
+        )
         region = _region_proposal(
             maze,
             path_cells,
             rng,
-            config.region_growth_probability,
-            config.max_region_size,
+            growth_probability,
+            max_region_size,
         )
         if not region:
             continue
@@ -367,12 +466,17 @@ def decorate_constructed_maze(
     config: ConstructiveConfig,
 ) -> dict[str, int]:
     """Add random non-backbone cells while preserving the target distance."""
-    if config.decoration_mode not in {"none", "independent", "regions", "both"}:
-        raise ValueError(f"Unknown decoration mode: {config.decoration_mode}")
+    mode = _choose_decoration_mode(rng, config)
     path_cells = set(path)
     independent = 0
     regions = 0
-    if config.decoration_mode in {"independent", "both"}:
+    if mode in {"independent", "both"}:
+        probability = _sample_float_range(
+            rng,
+            config.decoration_open_probability,
+            config.decoration_open_probability_min,
+            config.decoration_open_probability_max,
+        )
         independent = _decorate_independent(
             maze,
             path_cells,
@@ -380,9 +484,9 @@ def decorate_constructed_maze(
             goal,
             target_length,
             rng,
-            config.decoration_open_probability,
+            probability,
         )
-    if config.decoration_mode in {"regions", "both"}:
+    if mode in {"regions", "both"}:
         regions = _decorate_regions(
             maze,
             path_cells,

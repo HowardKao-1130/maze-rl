@@ -23,6 +23,7 @@ from maze_rl.maze.difficulty import (
 from maze_rl.maze.constructive import (
     ConstructiveConfig,
     generate_constructive_split,
+    parse_decoration_recipe_weights,
 )
 
 
@@ -54,29 +55,44 @@ def _parse_args() -> argparse.Namespace:
         help="Non-backbone decoration mode for constructive generation.",
     )
     parser.add_argument(
+        "--decoration-recipe-weights",
+        help=(
+            "Optional per-variant recipe odds, for example "
+            "none=0.1,independent=0.25,regions=0.25,both=0.4."
+        ),
+    )
+    parser.add_argument(
         "--decoration-open-probability",
         type=float,
         default=0.25,
         help="Proposal probability for independent non-backbone cells.",
     )
+    parser.add_argument("--decoration-open-probability-min", type=float)
+    parser.add_argument("--decoration-open-probability-max", type=float)
     parser.add_argument(
         "--region-growth-probability",
         type=float,
         default=0.35,
         help="Growth probability for connected non-backbone regions.",
     )
+    parser.add_argument("--region-growth-probability-min", type=float)
+    parser.add_argument("--region-growth-probability-max", type=float)
     parser.add_argument(
         "--region-attempts",
         type=int,
         default=24,
         help="Region proposals attempted per constructive task.",
     )
+    parser.add_argument("--region-attempts-min", type=int)
+    parser.add_argument("--region-attempts-max", type=int)
     parser.add_argument(
         "--max-region-size",
         type=int,
         default=12,
         help="Maximum cells in one connected region proposal.",
     )
+    parser.add_argument("--max-region-size-min", type=int)
+    parser.add_argument("--max-region-size-max", type=int)
     parser.add_argument(
         "--endpoint-attempts",
         type=int,
@@ -228,12 +244,35 @@ def main() -> None:
                 max_task_attempts=args.max_layout_attempts,
                 config=ConstructiveConfig(
                     decoration_mode=args.decoration_mode,
+                    decoration_recipe_weights=(
+                        parse_decoration_recipe_weights(
+                            args.decoration_recipe_weights
+                        )
+                        if args.decoration_recipe_weights
+                        else None
+                    ),
                     decoration_open_probability=(
                         args.decoration_open_probability
                     ),
+                    decoration_open_probability_min=(
+                        args.decoration_open_probability_min
+                    ),
+                    decoration_open_probability_max=(
+                        args.decoration_open_probability_max
+                    ),
                     region_growth_probability=args.region_growth_probability,
+                    region_growth_probability_min=(
+                        args.region_growth_probability_min
+                    ),
+                    region_growth_probability_max=(
+                        args.region_growth_probability_max
+                    ),
                     region_attempts=args.region_attempts,
+                    region_attempts_min=args.region_attempts_min,
+                    region_attempts_max=args.region_attempts_max,
                     max_region_size=args.max_region_size,
+                    max_region_size_min=args.max_region_size_min,
+                    max_region_size_max=args.max_region_size_max,
                     endpoint_attempts=args.endpoint_attempts,
                     path_search_budget=args.path_search_budget,
                     template_attempts=args.template_attempts,
