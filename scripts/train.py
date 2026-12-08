@@ -4579,6 +4579,8 @@ def main():
             return
 
         split_label = {
+            INITIALIZATION_TRAIN_SPLIT: "init-train",
+            INITIALIZATION_VALIDATION_SPLIT: "init-val",
             "validation": "val",
             "same_layout": "same-val",
             "natural_validation": "val-natural",
@@ -5020,6 +5022,40 @@ def main():
             )
 
         for split, evaluation_env, task_indices_for_eval in evaluation_specs:
+            evaluation_progress_state = {
+                "last_completed": 0,
+            }
+
+            def initialization_progress_callback(
+                completed_tasks: int,
+                total_tasks: int,
+            ) -> None:
+                update_interval = max(
+                    1,
+                    total_tasks // 100,
+                )
+                is_final_update = (
+                    completed_tasks >= total_tasks
+                )
+                if (
+                    not is_final_update
+                    and completed_tasks
+                    - evaluation_progress_state[
+                        "last_completed"
+                    ]
+                    < update_interval
+                ):
+                    return
+                evaluation_progress_state[
+                    "last_completed"
+                ] = completed_tasks
+                write_evaluation_progress_line(
+                    split,
+                    0,
+                    completed_tasks,
+                    total_tasks,
+                )
+
             _, evaluation_summary = evaluate(
                 algorithm=args.algorithm,
                 agent=initial_agent,
@@ -5027,6 +5063,7 @@ def main():
                 episodes=args.validation_episodes,
                 seed=args.seed,
                 task_indices=task_indices_for_eval,
+                progress_callback=initialization_progress_callback,
             )
             row = validation_row_from_summary(
                 split,
@@ -5038,13 +5075,14 @@ def main():
                 row,
             )
             if not args.no_progress:
-                print(
-                    format_initialization_progress_message(
-                        split,
-                        row,
-                    ),
-                    flush=True,
+                final_message = format_initialization_progress_message(
+                    split,
+                    row,
                 )
+                if task_progress_line_active and sys.stdout.isatty():
+                    print_progress_summary(final_message)
+                else:
+                    print(final_message, flush=True)
 
     # Persist a visible running marker before the potentially expensive
     # dataset-wide initialization evaluation. Without this write, a fresh
