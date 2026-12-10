@@ -122,10 +122,16 @@ def main() -> None:
 
     progress_state: dict[str, object] = {
         "bucket": None,
-        "last_row": None,
+        "active_key": None,
     }
 
-    def render_row(event: dict[str, object], status: str) -> None:
+    def render_row(
+        event: dict[str, object],
+        status: str,
+        *,
+        complete: bool = False,
+    ) -> None:
+        key = (int(event["opposing"]), int(event["distance"]))
         line = (
             f"  O={event['opposing']}|D={event['distance']} "
             f"backbones={event['verified_backbones']}/"
@@ -134,17 +140,27 @@ def main() -> None:
             f"status={status}"
         )
         if sys.stdout.isatty():
+            active_key = progress_state["active_key"]
+            if active_key is not None and active_key != key:
+                print()
             print(f"\r\033[K{line}", end="", flush=True)
+            if complete:
+                print()
+                progress_state["active_key"] = None
+            else:
+                progress_state["active_key"] = key
         elif status != "searching":
             print(line, flush=True)
-        progress_state["last_row"] = line
 
     def progress(event: dict[str, object]) -> None:
         phase = event.get("phase")
         if phase == "plan_bucket_start":
             if progress_state["bucket"] is not None and sys.stdout.isatty():
+                if progress_state["active_key"] is not None:
+                    print()
                 print()
             progress_state["bucket"] = event["bucket"]
+            progress_state["active_key"] = None
             print(f"bucket={event['bucket']}", flush=True)
             completed_pairs = event["completed_pairs"]
             if completed_pairs:
@@ -159,18 +175,23 @@ def main() -> None:
                         "attempt_count": record["candidate_attempts"],
                     },
                     str(record["status"]),
+                    complete=True,
                 )
             return
         if phase in {"plan", "plan_pair_complete"}:
             status = "complete" if phase == "plan_pair_complete" else "searching"
             if phase == "plan_pair_complete":
                 status = str(event["status"])
-            render_row(event, status)
+            render_row(
+                event,
+                status,
+                complete=phase == "plan_pair_complete",
+            )
             return
         if phase == "plan_bucket_complete":
-            if sys.stdout.isatty():
+            if sys.stdout.isatty() and progress_state["active_key"] is not None:
                 print()
-            progress_state["last_row"] = None
+            progress_state["active_key"] = None
 
     plan = build_constructive_plan(
         bucket_labels=bucket_labels,
