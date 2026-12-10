@@ -257,14 +257,23 @@ def build_constructive_plan(
                 * config.path_search_budget
             )
 
-            def emit_attempt_progress() -> None:
+            per_candidate_budget = (
+                config.endpoint_attempts
+                * config.template_attempts
+                * config.path_search_budget
+            )
+
+            def emit_attempt_progress(
+                candidate_work_used: int | None = None,
+            ) -> None:
                 if progress_callback is None:
                     return
+                if candidate_work_used is None:
+                    candidate_work_used = per_candidate_budget
                 search_budget_used = (
-                    attempts_used
-                    * config.endpoint_attempts
-                    * config.template_attempts
-                    * config.path_search_budget
+                    attempts_used * per_candidate_budget
+                    - per_candidate_budget
+                    + candidate_work_used
                 )
                 progress_callback(
                     {
@@ -291,6 +300,19 @@ def build_constructive_plan(
                         ),
                     }
                 )
+
+            def emit_search_progress(
+                endpoint_index: int,
+                template_index: int,
+                nodes_used: int,
+            ) -> None:
+                candidate_work_used = (
+                    (endpoint_index * config.template_attempts + template_index)
+                    * config.path_search_budget
+                    + nodes_used
+                )
+                emit_attempt_progress(candidate_work_used)
+
             if progress_callback is not None:
                 emit_attempt_progress()
 
@@ -318,6 +340,7 @@ def build_constructive_plan(
                     width=width,
                     rng=candidate_rng,
                     config=config,
+                    progress_callback=emit_search_progress,
                 )
                 if template is not None:
                     successful_attempts += 1

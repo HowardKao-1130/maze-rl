@@ -156,15 +156,25 @@ def _induced_path_search(
     width: int,
     rng: np.random.Generator,
     budget: int,
+    progress_callback: Callable[[int], None] | None = None,
 ) -> list[Position] | None:
     """Find a self-avoiding path without nonconsecutive grid chords."""
     path = [start]
     visited = {start}
     attempts = 0
+    progress_interval = max(1, budget // 10)
+    last_reported_attempts = 0
 
     def search(current: Position) -> list[Position] | None:
-        nonlocal attempts
+        nonlocal attempts, last_reported_attempts
         attempts += 1
+        if progress_callback is not None and (
+            attempts == 1
+            or attempts - last_reported_attempts >= progress_interval
+            or attempts >= budget
+        ):
+            progress_callback(min(attempts, budget))
+            last_reported_attempts = attempts
         if attempts > budget:
             return None
 
@@ -204,7 +214,10 @@ def _induced_path_search(
             visited.remove(next_position)
         return None
 
-    return search(start)
+    result = search(start)
+    if progress_callback is not None:
+        progress_callback(min(attempts, budget))
+    return result
 
 
 def _construct_backbone(
@@ -215,11 +228,23 @@ def _construct_backbone(
     width: int,
     rng: np.random.Generator,
     config: ConstructiveConfig,
+    progress_callback: Callable[[int, int, int], None] | None = None,
 ) -> tuple[np.ndarray, Position, Position, list[Position]] | None:
     length = distance + 2 * opposing
     pairs = _endpoint_pairs(distance, height, width, rng)
-    for start, goal in pairs[: config.endpoint_attempts]:
-        for _ in range(config.template_attempts):
+    for endpoint_index, (start, goal) in enumerate(
+        pairs[: config.endpoint_attempts]
+    ):
+        for template_index in range(config.template_attempts):
+            search_progress_callback = None
+            if progress_callback is not None:
+                search_progress_callback = (
+                    lambda nodes, endpoint_index=endpoint_index, template_index=template_index: progress_callback(
+                        endpoint_index,
+                        template_index,
+                        nodes,
+                    )
+                )
             path = _induced_path_search(
                 start,
                 goal,
@@ -228,6 +253,7 @@ def _construct_backbone(
                 width,
                 rng,
                 config.path_search_budget,
+                progress_callback=search_progress_callback,
             )
             if path is None:
                 continue

@@ -123,6 +123,9 @@ def main() -> None:
     progress_state: dict[str, object] = {
         "bucket": None,
         "active_key": None,
+        "last_completed_opposing": None,
+        "opposing_width": 1,
+        "distance_width": 1,
     }
 
     def render_row(
@@ -131,27 +134,63 @@ def main() -> None:
         *,
         complete: bool = False,
     ) -> None:
-        key = (int(event["opposing"]), int(event["distance"]))
+        opposing = int(event["opposing"])
+        distance = int(event["distance"])
+        key = (opposing, distance)
+        opposing_text = str(opposing).rjust(
+            int(progress_state["opposing_width"])
+        )
+        distance_text = str(distance).rjust(
+            int(progress_state["distance_width"])
+        )
+        if (
+            progress_state["last_completed_opposing"] is not None
+            and progress_state["last_completed_opposing"] != opposing
+        ):
+            separator = True
+        else:
+            separator = False
+        if progress_state["active_key"] is not None and (
+            progress_state["active_key"] != key
+        ):
+            separator = (
+                progress_state["last_completed_opposing"] != opposing
+            )
+            if sys.stdout.isatty():
+                print()
+        if separator and sys.stdout.isatty():
+            print()
+        continuation = (
+            progress_state["last_completed_opposing"] == opposing
+            and (
+                progress_state["active_key"] is None
+                or not sys.stdout.isatty()
+            )
+        )
+        if continuation:
+            prefix = " " * (4 + int(progress_state["opposing_width"]))
+        else:
+            prefix = f"  O={opposing_text}"
         line = (
-            f"  O={event['opposing']}|D={event['distance']} "
+            f"{prefix}|D={distance_text} "
             f"backbones={event['verified_backbones']}/"
             f"{event['requested_backbones']} "
-            f"attempts={event['attempt']}/{event['attempt_count']} "
-            f"search={event.get('search_budget_percent', 0.0):.1f}% "
-            f"status={status}"
+            f"status={status} "
+            f"({event.get('search_budget_percent', 0.0):.1f}%)"
         )
         if sys.stdout.isatty():
-            active_key = progress_state["active_key"]
-            if active_key is not None and active_key != key:
-                print()
             print(f"\r\033[K{line}", end="", flush=True)
             if complete:
                 print()
-                progress_state["active_key"] = None
-            else:
-                progress_state["active_key"] = key
         elif status != "searching":
+            if separator:
+                print()
             print(line, flush=True)
+        if complete:
+            progress_state["active_key"] = None
+            progress_state["last_completed_opposing"] = opposing
+        else:
+            progress_state["active_key"] = key
 
     def progress(event: dict[str, object]) -> None:
         phase = event.get("phase")
@@ -162,17 +201,27 @@ def main() -> None:
                 print()
             progress_state["bucket"] = event["bucket"]
             progress_state["active_key"] = None
+            progress_state["last_completed_opposing"] = None
+            opposing_values = [int(value) for value in event["opposing_values"]]
+            distances_by_opposing = event["distances_by_opposing"]
+            progress_state["opposing_width"] = max(
+                (len(str(value)) for value in opposing_values),
+                default=1,
+            )
+            progress_state["distance_width"] = max(
+                (
+                    len(str(distance))
+                    for distances in distances_by_opposing.values()
+                    for distance in distances
+                ),
+                default=1,
+            )
             print(f"bucket={event['bucket']}", flush=True)
             completed_pairs = event["completed_pairs"]
-            previous_opposing = None
             for record in completed_pairs:
                 opposing = int(record["opposing_steps"])
-                if previous_opposing is not None and opposing != previous_opposing:
-                    print()
-                previous_opposing = opposing
                 status = str(record["status"])
                 attempts_used = record.get("attempts_used")
-                inferred = attempts_used is None
                 if attempts_used is None:
                     attempts_used = record["candidate_attempts"]
                 render_row(
@@ -183,12 +232,9 @@ def main() -> None:
                         "requested_backbones": record["requested_backbones"],
                         "attempt": attempts_used,
                         "attempt_count": record["candidate_attempts"],
-                        "search_budget_percent": (
-                            100.0 if inferred else 100.0 * attempts_used /
-                            record["candidate_attempts"]
-                        ),
+                        "search_budget_percent": 100.0,
                     },
-                    status + (" (legacy checkpoint)" if inferred else ""),
+                    status,
                     complete=True,
                 )
             return
