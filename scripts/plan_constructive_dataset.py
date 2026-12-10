@@ -122,115 +122,55 @@ def main() -> None:
 
     progress_state: dict[str, object] = {
         "bucket": None,
-        "rows": {},
-        "rendered_lines": 0,
-        "active": None,
+        "last_row": None,
     }
 
-    def render_bucket(*, full: bool = False) -> None:
-        bucket = progress_state["bucket"]
-        rows = progress_state["rows"]
-        if bucket is None:
-            return
-        row_values = list(rows.values())
-        completed = sum(row["status"] != "pending" for row in row_values)
-        active = progress_state["active"]
-        active_text = ""
-        if active is not None:
-            active_text = (
-                f" active=O={active['opposing']}|D={active['distance']}"
-                f" attempt={active['attempt']}/{active['attempt_count']}"
-            )
-        lines = [
-            f"bucket={bucket} pairs={completed}/{len(row_values)}{active_text}"
-        ]
-        for (opposing, distance), row in rows.items():
-            lines.append(
-                f"  O={opposing}|D={distance} "
-                f"backbones={row['verified']}/{row['requested']} "
-                f"attempts={row['attempt']}/{row['attempt_count']} "
-                f"duplicates={row['duplicates']} status={row['status']}"
-            )
+    def render_row(event: dict[str, object], status: str) -> None:
+        line = (
+            f"  O={event['opposing']}|D={event['distance']} "
+            f"backbones={event['verified_backbones']}/"
+            f"{event['requested_backbones']} "
+            f"attempts={event['attempt']}/{event['attempt_count']} "
+            f"status={status}"
+        )
         if sys.stdout.isatty():
-            rendered_lines = int(progress_state["rendered_lines"])
-            if rendered_lines:
-                print(f"\033[{rendered_lines}A", end="")
-            for line in lines:
-                print(f"\033[2K{line}")
-            progress_state["rendered_lines"] = len(lines)
-        elif full:
-            print("\n".join(lines), flush=True)
+            print(f"\r\033[K{line}", end="", flush=True)
+        elif status != "searching":
+            print(line, flush=True)
+        progress_state["last_row"] = line
 
     def progress(event: dict[str, object]) -> None:
         phase = event.get("phase")
         if phase == "plan_bucket_start":
-            rows = {}
-            distances_by_opposing = event["distances_by_opposing"]
-            for opposing in event["opposing_values"]:
-                for distance in distances_by_opposing[str(opposing)]:
-                    rows[(int(opposing), int(distance))] = {
-                        "verified": 0,
-                        "requested": int(event["requested_backbones"]),
-                        "attempt": 0,
-                        "attempt_count": int(event["candidate_attempts"]),
-                        "duplicates": 0,
-                        "status": "pending",
-                    }
-            for record in event["completed_pairs"]:
-                row = rows[
-                    (
-                        int(record["opposing_steps"]),
-                        int(record["manhattan_distance"]),
-                    )
-                ]
-                row.update(
-                    verified=int(record["verified_backbones"]),
-                    attempt=int(record.get("attempts_used", 0)),
-                    duplicates=int(record["duplicate_backbones"]),
-                    status=str(record["status"]),
+            if progress_state["bucket"] is not None and sys.stdout.isatty():
+                print()
+            progress_state["bucket"] = event["bucket"]
+            print(f"bucket={event['bucket']}", flush=True)
+            completed_pairs = event["completed_pairs"]
+            if completed_pairs:
+                record = completed_pairs[-1]
+                render_row(
+                    {
+                        "opposing": record["opposing_steps"],
+                        "distance": record["manhattan_distance"],
+                        "verified_backbones": record["verified_backbones"],
+                        "requested_backbones": record["requested_backbones"],
+                        "attempt": record.get("attempts_used", 0),
+                        "attempt_count": record["candidate_attempts"],
+                    },
+                    str(record["status"]),
                 )
-            progress_state.update(
-                bucket=event["bucket"],
-                rows=rows,
-                rendered_lines=0,
-                active=None,
-            )
-            render_bucket(full=True)
             return
         if phase in {"plan", "plan_pair_complete"}:
-            key = (int(event["opposing"]), int(event["distance"]))
-            row = progress_state["rows"].get(key)
-            if row is None:
-                return
-            row.update(
-                verified=int(event["verified_backbones"]),
-                attempt=int(event["attempt"]),
-                attempt_count=int(event["attempt_count"]),
-            )
+            status = "complete" if phase == "plan_pair_complete" else "searching"
             if phase == "plan_pair_complete":
-                row.update(
-                    duplicates=int(event["duplicate_backbones"]),
-                    status=str(event["status"]),
-                )
-                progress_state["active"] = None
-                if not sys.stdout.isatty():
-                    print(
-                        f"  O={key[0]}|D={key[1]} "
-                        f"backbones={row['verified']}/{row['requested']} "
-                        f"attempts={row['attempt']}/{row['attempt_count']} "
-                        f"duplicates={row['duplicates']} status={row['status']}",
-                        flush=True,
-                    )
-            else:
-                progress_state["active"] = event
-            render_bucket()
+                status = str(event["status"])
+            render_row(event, status)
             return
         if phase == "plan_bucket_complete":
-            render_bucket(full=True)
             if sys.stdout.isatty():
                 print()
-            progress_state["rendered_lines"] = 0
-            progress_state["active"] = None
+            progress_state["last_row"] = None
 
     plan = build_constructive_plan(
         bucket_labels=bucket_labels,
