@@ -250,7 +250,22 @@ def build_constructive_plan(
             duplicate_count = 0
             successful_attempts = 0
             attempts_used = 0
-            if progress_callback is not None:
+            search_budget_total = (
+                candidate_attempts_per_pair
+                * config.endpoint_attempts
+                * config.template_attempts
+                * config.path_search_budget
+            )
+
+            def emit_attempt_progress() -> None:
+                if progress_callback is None:
+                    return
+                search_budget_used = (
+                    attempts_used
+                    * config.endpoint_attempts
+                    * config.template_attempts
+                    * config.path_search_budget
+                )
                 progress_callback(
                     {
                         "phase": "plan",
@@ -260,12 +275,24 @@ def build_constructive_plan(
                         "distance": distance,
                         "pair_index": pair_index + 1,
                         "pair_count": len(candidates),
-                        "verified_backbones": 0,
+                        "verified_backbones": len(found_indices),
                         "requested_backbones": backbones_per_pair,
-                        "attempt": 0,
+                        "attempt": attempts_used,
                         "attempt_count": candidate_attempts_per_pair,
+                        "endpoint_attempts": config.endpoint_attempts,
+                        "template_attempts": config.template_attempts,
+                        "path_search_budget": config.path_search_budget,
+                        "search_budget_used": search_budget_used,
+                        "search_budget_total": search_budget_total,
+                        "search_budget_percent": (
+                            100.0 * search_budget_used / search_budget_total
+                            if search_budget_total
+                            else 100.0
+                        ),
                     }
                 )
+            if progress_callback is not None:
+                emit_attempt_progress()
 
             for attempt in range(candidate_attempts_per_pair):
                 if len(found_indices) >= backbones_per_pair:
@@ -292,40 +319,23 @@ def build_constructive_plan(
                     rng=candidate_rng,
                     config=config,
                 )
-                if template is None:
-                    continue
-                successful_attempts += 1
-                maze, start, goal, path = template
-                layout_key = canonical_layout_key(maze)
-                if layout_key in seen_layouts:
-                    duplicate_count += 1
-                    continue
-                seen_layouts.add(layout_key)
-                index = len(layouts)
-                layouts.append(maze)
-                starts.append(start)
-                goals.append(goal)
-                paths.append(path)
-                opposing_values.append(opposing)
-                distances.append(distance)
-                found_indices.append(index)
-                if progress_callback is not None:
-                    progress_callback(
-                        {
-                            "phase": "plan",
-                            "bucket": bucket.label,
-                            "key": key,
-                            "opposing": opposing,
-                            "distance": distance,
-                            "pair_index": pair_index + 1,
-                            "pair_count": len(candidates),
-                            "verified_backbones": len(found_indices),
-                            "requested_backbones": backbones_per_pair,
-                            "attempt": attempt + 1,
-                            "attempt_count": candidate_attempts_per_pair,
-                            "attempts_used": attempts_used,
-                        }
-                    )
+                if template is not None:
+                    successful_attempts += 1
+                    maze, start, goal, path = template
+                    layout_key = canonical_layout_key(maze)
+                    if layout_key in seen_layouts:
+                        duplicate_count += 1
+                    else:
+                        seen_layouts.add(layout_key)
+                        index = len(layouts)
+                        layouts.append(maze)
+                        starts.append(start)
+                        goals.append(goal)
+                        paths.append(path)
+                        opposing_values.append(opposing)
+                        distances.append(distance)
+                        found_indices.append(index)
+                emit_attempt_progress()
 
             if len(found_indices) == backbones_per_pair:
                 status = "verified"
@@ -362,6 +372,21 @@ def build_constructive_plan(
                         "requested_backbones": backbones_per_pair,
                         "attempt": attempts_used,
                         "attempt_count": candidate_attempts_per_pair,
+                        "endpoint_attempts": config.endpoint_attempts,
+                        "template_attempts": config.template_attempts,
+                        "path_search_budget": config.path_search_budget,
+                        "search_budget_used": (
+                            attempts_used
+                            * config.endpoint_attempts
+                            * config.template_attempts
+                            * config.path_search_budget
+                        ),
+                        "search_budget_total": search_budget_total,
+                        "search_budget_percent": (
+                            100.0
+                            * attempts_used
+                            / candidate_attempts_per_pair
+                        ),
                         "duplicate_backbones": duplicate_count,
                         "status": status,
                     }

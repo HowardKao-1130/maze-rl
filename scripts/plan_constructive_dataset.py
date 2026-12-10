@@ -137,6 +137,7 @@ def main() -> None:
             f"backbones={event['verified_backbones']}/"
             f"{event['requested_backbones']} "
             f"attempts={event['attempt']}/{event['attempt_count']} "
+            f"search={event.get('search_budget_percent', 0.0):.1f}% "
             f"status={status}"
         )
         if sys.stdout.isatty():
@@ -163,18 +164,31 @@ def main() -> None:
             progress_state["active_key"] = None
             print(f"bucket={event['bucket']}", flush=True)
             completed_pairs = event["completed_pairs"]
-            if completed_pairs:
-                record = completed_pairs[-1]
+            previous_opposing = None
+            for record in completed_pairs:
+                opposing = int(record["opposing_steps"])
+                if previous_opposing is not None and opposing != previous_opposing:
+                    print()
+                previous_opposing = opposing
+                status = str(record["status"])
+                attempts_used = record.get("attempts_used")
+                inferred = attempts_used is None
+                if attempts_used is None:
+                    attempts_used = record["candidate_attempts"]
                 render_row(
                     {
-                        "opposing": record["opposing_steps"],
+                        "opposing": opposing,
                         "distance": record["manhattan_distance"],
                         "verified_backbones": record["verified_backbones"],
                         "requested_backbones": record["requested_backbones"],
-                        "attempt": record.get("attempts_used", 0),
+                        "attempt": attempts_used,
                         "attempt_count": record["candidate_attempts"],
+                        "search_budget_percent": (
+                            100.0 if inferred else 100.0 * attempts_used /
+                            record["candidate_attempts"]
+                        ),
                     },
-                    str(record["status"]),
+                    status + (" (legacy checkpoint)" if inferred else ""),
                     complete=True,
                 )
             return

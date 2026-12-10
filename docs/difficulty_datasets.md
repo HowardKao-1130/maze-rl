@@ -107,17 +107,26 @@ continues from the last completed pair. Checkpoint files are written
 atomically as `/tmp/constructive-plan-checkpoint.json` and
 `/tmp/constructive-plan-checkpoint.npz`.
 
-Progress is grouped by bucket rather than using the ambiguous `pair=` label:
+Progress is grouped by bucket rather than using the ambiguous `pair=` label.
+Each completed pair keeps its own line; the active line is updated in place
+until that pair finishes:
 
 ```text
-bucket=11-15 pairs=3/100
-  O=11|D=1 backbones=2/2 attempts=2/4 duplicates=0 status=verified
-  O=11|D=2 backbones=1/2 attempts=4/4 duplicates=1 status=partial
+bucket=11-15
+  O=11|D=1 backbones=2/2 attempts=2/4 search=50.0% status=verified
+  O=11|D=2 backbones=1/2 attempts=4/4 search=100.0% status=partial
 ```
 
 Here `O` is the opposing-step value and `D` is the Manhattan endpoint
-distance. The old `pair=` wording had no special meaning; it was simply a
-misleading label for a bucket-qualified `(O,D)` target.
+distance. `search` is the fraction of the configured candidate × endpoint ×
+template × node-budget envelope consumed; it is a coarse budget percentage,
+not a wall-clock estimate. The old `pair=` wording had no special meaning; it
+was simply a misleading label for a bucket-qualified `(O,D)` target.
+
+For an 11x11 grid, `D` has a geometric upper bound of
+`height + width - 2 = 20`; it is the endpoint Manhattan distance, not the
+optimal path length. The certified 11x11 objective can impose a smaller upper
+bound for high `O` values, so `D` may be below 20 in the hardest buckets.
 
 Inspect `/tmp/constructive-plan.json` before generation. Each pair is marked
 `verified`, `partial`, or `not_found_within_budget`, with its successful
