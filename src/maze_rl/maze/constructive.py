@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Callable, Mapping
 
 import numpy as np
@@ -118,13 +119,13 @@ def _candidate_manhattan_values(
     ]
 
 
-def _endpoint_pairs(
+@lru_cache(maxsize=None)
+def _endpoint_pairs_for_distance(
     distance: int,
     height: int,
     width: int,
-    rng: np.random.Generator,
-) -> list[tuple[Position, Position]]:
-    pairs = []
+) -> tuple[tuple[Position, Position], ...]:
+    pairs: list[tuple[Position, Position]] = []
     for start_row in range(height):
         for start_col in range(width):
             start = (start_row, start_col)
@@ -133,6 +134,16 @@ def _endpoint_pairs(
                     goal = (goal_row, goal_col)
                     if start != goal and abs(start_row - goal_row) + abs(start_col - goal_col) == distance:
                         pairs.append((start, goal))
+    return tuple(pairs)
+
+
+def _endpoint_pairs(
+    distance: int,
+    height: int,
+    width: int,
+    rng: np.random.Generator,
+) -> list[tuple[Position, Position]]:
+    pairs = list(_endpoint_pairs_for_distance(distance, height, width))
     rng.shuffle(pairs)
     return pairs
 

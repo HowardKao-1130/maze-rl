@@ -103,7 +103,9 @@ def main() -> None:
         def progress(event: dict[str, object]) -> None:
             print(
                 f"  tasks={event['tasks']}/{event['target_tasks']} "
-                f"attempts={event['attempts']} pair={event['pair']}",
+                f"attempts={event['attempts']} "
+                f"bucket={event['bucket']} "
+                f"O={event['opposing']}|D={event['distance']}",
                 end="\r",
                 flush=True,
             )

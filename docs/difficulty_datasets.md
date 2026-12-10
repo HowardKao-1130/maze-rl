@@ -107,6 +107,18 @@ continues from the last completed pair. Checkpoint files are written
 atomically as `/tmp/constructive-plan-checkpoint.json` and
 `/tmp/constructive-plan-checkpoint.npz`.
 
+Progress is grouped by bucket rather than using the ambiguous `pair=` label:
+
+```text
+bucket=11-15 pairs=3/100
+  O=11|D=1 backbones=2/2 attempts=2/4 duplicates=0 status=verified
+  O=11|D=2 backbones=1/2 attempts=4/4 duplicates=1 status=partial
+```
+
+Here `O` is the opposing-step value and `D` is the Manhattan endpoint
+distance. The old `pair=` wording had no special meaning; it was simply a
+misleading label for a bucket-qualified `(O,D)` target.
+
 Inspect `/tmp/constructive-plan.json` before generation. Each pair is marked
 `verified`, `partial`, or `not_found_within_budget`, with its successful
 backbone indices and search diagnostics. A missing pair is not treated as
@@ -242,6 +254,14 @@ python scripts/optimize_maze.py \
   --time-limit 120 \
   --output data/optimized/path20_opposing8.npz
 ```
+
+`optimize_maze.py` and constructive planning use the same induced-path idea,
+but serve different purposes. The optimizer uses CP-SAT to solve or certify
+one exact target; the planner uses randomized bounded search to build many
+backbone candidates across many `(O,D)` pairs. CP-SAT is useful as a fallback
+for difficult or important missing pairs and for proving bounds, but running
+it independently for hundreds of pairs is usually slower and it does not
+provide decoration or multi-backbone dataset planning by itself.
 
 The optimizer starts with every non-path cell as a wall, prints an ASCII
 layout, and optionally writes a standard one-task `.npz` bundle plus adjacent

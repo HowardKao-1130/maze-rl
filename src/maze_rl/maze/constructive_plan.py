@@ -221,6 +221,27 @@ def build_constructive_plan(
 
     for bucket_index, bucket in enumerate(buckets):
         candidates = _candidate_pairs(bucket, height, width)
+        if progress_callback is not None:
+            distances_by_opposing: dict[str, list[int]] = {}
+            for opposing, distance in candidates:
+                distances_by_opposing.setdefault(str(opposing), []).append(distance)
+            progress_callback(
+                {
+                    "phase": "plan_bucket_start",
+                    "bucket": bucket.label,
+                    "bucket_index": bucket_index + 1,
+                    "bucket_count": len(buckets),
+                    "opposing_values": sorted(distances_by_opposing),
+                    "distances_by_opposing": distances_by_opposing,
+                    "requested_backbones": backbones_per_pair,
+                    "candidate_attempts": candidate_attempts_per_pair,
+                    "completed_pairs": [
+                        record
+                        for record in pair_records
+                        if record["bucket"] == bucket.label
+                    ],
+                }
+            )
         for pair_index, (opposing, distance) in enumerate(candidates):
             key = pair_key(bucket.label, opposing, distance)
             if key in completed_pair_keys:
@@ -228,14 +249,15 @@ def build_constructive_plan(
             found_indices: list[int] = []
             duplicate_count = 0
             successful_attempts = 0
+            attempts_used = 0
             if progress_callback is not None:
                 progress_callback(
                     {
                         "phase": "plan",
                         "bucket": bucket.label,
-                        "bucket_index": bucket_index + 1,
-                        "bucket_count": len(buckets),
-                        "pair": key,
+                        "key": key,
+                        "opposing": opposing,
+                        "distance": distance,
                         "pair_index": pair_index + 1,
                         "pair_count": len(candidates),
                         "verified_backbones": 0,
@@ -248,6 +270,7 @@ def build_constructive_plan(
             for attempt in range(candidate_attempts_per_pair):
                 if len(found_indices) >= backbones_per_pair:
                     break
+                attempts_used = attempt + 1
                 candidate_rng = np.random.default_rng(
                     np.random.SeedSequence(
                         [
@@ -291,15 +314,16 @@ def build_constructive_plan(
                         {
                             "phase": "plan",
                             "bucket": bucket.label,
-                            "bucket_index": bucket_index + 1,
-                            "bucket_count": len(buckets),
-                            "pair": key,
+                            "key": key,
+                            "opposing": opposing,
+                            "distance": distance,
                             "pair_index": pair_index + 1,
                             "pair_count": len(candidates),
                             "verified_backbones": len(found_indices),
                             "requested_backbones": backbones_per_pair,
                             "attempt": attempt + 1,
                             "attempt_count": candidate_attempts_per_pair,
+                            "attempts_used": attempts_used,
                         }
                     )
 
@@ -318,6 +342,7 @@ def build_constructive_plan(
                     "backbone_indices": found_indices,
                     "requested_backbones": backbones_per_pair,
                     "candidate_attempts": candidate_attempts_per_pair,
+                    "attempts_used": attempts_used,
                     "successful_attempts": successful_attempts,
                     "duplicate_backbones": duplicate_count,
                     "verified_backbones": len(found_indices),
@@ -325,11 +350,36 @@ def build_constructive_plan(
                 }
             )
             completed_pair_keys.add(key)
+            if progress_callback is not None:
+                progress_callback(
+                    {
+                        "phase": "plan_pair_complete",
+                        "bucket": bucket.label,
+                        "key": key,
+                        "opposing": opposing,
+                        "distance": distance,
+                        "verified_backbones": len(found_indices),
+                        "requested_backbones": backbones_per_pair,
+                        "attempt": attempts_used,
+                        "attempt_count": candidate_attempts_per_pair,
+                        "duplicate_backbones": duplicate_count,
+                        "status": status,
+                    }
+                )
             if checkpoint_path is not None:
                 save_constructive_plan(
                     snapshot_plan(complete=False),
                     checkpoint_path,
                 )
+        if progress_callback is not None:
+            progress_callback(
+                {
+                    "phase": "plan_bucket_complete",
+                    "bucket": bucket.label,
+                    "bucket_index": bucket_index + 1,
+                    "bucket_count": len(buckets),
+                }
+            )
 
     packed_paths, path_lengths = _pack_paths(paths)
     metadata = {
@@ -648,7 +698,9 @@ def generate_constructive_split_from_plan(
                         "attempts": attempts,
                         "tasks": len(layouts),
                         "target_tasks": len(targets),
-                        "pair": key,
+                        "bucket": records[key]["bucket"],
+                        "opposing": records[key]["opposing_steps"],
+                        "distance": records[key]["manhattan_distance"],
                         "target_index": target_index + 1,
                     }
                 )
