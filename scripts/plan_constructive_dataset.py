@@ -38,6 +38,16 @@ def _parse_args() -> argparse.Namespace:
         help="Output prefix for plan.json and plan.npz.",
     )
     parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        help="Checkpoint prefix; defaults to <output>-checkpoint.",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume from the checkpoint instead of starting over.",
+    )
+    parser.add_argument(
         "--bucket-quotas",
         action="append",
         required=True,
@@ -93,6 +103,15 @@ def _parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = _parse_args()
+    checkpoint = args.checkpoint or args.output.with_name(
+        f"{args.output.stem}-checkpoint"
+    )
+    checkpoint_json = checkpoint.with_suffix(".json")
+    if checkpoint_json.exists() and not args.resume:
+        raise SystemExit(
+            f"Checkpoint already exists: {checkpoint_json}. Use --resume "
+            "or choose a new --output/--checkpoint prefix."
+        )
     bucket_labels = list(
         dict.fromkeys(
             label
@@ -145,6 +164,8 @@ def main() -> None:
             template_attempts=args.template_attempts,
         ),
         progress_callback=progress,
+        checkpoint_path=checkpoint,
+        resume=args.resume,
     )
     print()
     json_path, npz_path = save_constructive_plan(plan, args.output)
@@ -152,6 +173,8 @@ def main() -> None:
     print(f"verified backbones: {plan.backbone_count}")
     print(f"plan_json: {json_path}")
     print(f"plan_npz: {npz_path}")
+    print(f"checkpoint_json: {checkpoint.with_suffix('.json')}")
+    print(f"checkpoint_complete: {plan.metadata.get('checkpoint', {}).get('complete', False)}")
     allocation_path = args.output.with_name(
         f"{args.output.stem}_pair_quotas.json"
     )

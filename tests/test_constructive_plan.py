@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from maze_rl.maze.constructive import (
     ConstructiveConfig,
@@ -113,4 +114,48 @@ def test_decoration_recipe_weights_and_full_proposal_preserve_target():
     )
 
     assert shortest_path_length(maze, (0, 0), (1, 2)) == 3
+
+
+def test_constructive_plan_checkpoint_can_resume(tmp_path: Path):
+    checkpoint = tmp_path / "plan-checkpoint"
+    config = ConstructiveConfig(
+        endpoint_attempts=8,
+        path_search_budget=300,
+        template_attempts=1,
+    )
+
+    def interrupt_after_first_pair(event):
+        if event.get("phase") == "plan" and event["pair_index"] == 2:
+            raise RuntimeError("simulated interruption")
+
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        build_constructive_plan(
+            bucket_labels=("0",),
+            height=3,
+            width=3,
+            seed=42,
+            backbones_per_pair=1,
+            candidate_attempts_per_pair=2,
+            config=config,
+            progress_callback=interrupt_after_first_pair,
+            checkpoint_path=checkpoint,
+        )
+
+    partial = load_constructive_plan(checkpoint.with_suffix(".json"))
+    assert partial.metadata["checkpoint"]["complete"] is False
+    assert partial.pair_count == 1
+
+    resumed = build_constructive_plan(
+        bucket_labels=("0",),
+        height=3,
+        width=3,
+        seed=42,
+        backbones_per_pair=1,
+        candidate_attempts_per_pair=2,
+        config=config,
+        checkpoint_path=checkpoint,
+        resume=True,
+    )
+    assert resumed.metadata["checkpoint"]["complete"] is True
+    assert resumed.pair_count == 4
 

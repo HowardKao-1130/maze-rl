@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
@@ -47,6 +47,7 @@ class ConstructivePlan:
     path_lengths: np.ndarray
     opposing_steps: np.ndarray
     manhattan_distances: np.ndarray
+    metadata: dict[str, object] = field(default_factory=dict)
 
     @property
     def backbone_count(self) -> int:
@@ -100,6 +101,8 @@ def build_constructive_plan(
     candidate_attempts_per_pair: int = 32,
     config: ConstructiveConfig | None = None,
     progress_callback: PlanProgressCallback | None = None,
+    checkpoint_path: Path | None = None,
+    resume: bool = False,
 ) -> ConstructivePlan:
     """Search for up to ``K`` unique backbones for every requested pair.
 
@@ -114,6 +117,8 @@ def build_constructive_plan(
         raise ValueError("backbones_per_pair must be positive.")
     if candidate_attempts_per_pair <= 0:
         raise ValueError("candidate_attempts_per_pair must be positive.")
+    if resume and checkpoint_path is None:
+        raise ValueError("resume requires checkpoint_path.")
 
     config = config or ConstructiveConfig()
     buckets = [parse_bucket_label(label) for label in bucket_labels]
@@ -128,11 +133,98 @@ def build_constructive_plan(
     distances: list[int] = []
     pair_records: list[dict[str, object]] = []
     seen_layouts: set[tuple[tuple[int, int], bytes]] = set()
+    completed_pair_keys: set[str] = set()
+
+    search_settings = {
+        "height": height,
+        "width": width,
+        "seed": seed,
+        "bucket_labels": [bucket.label for bucket in buckets],
+        "backbones_per_pair": backbones_per_pair,
+        "candidate_attempts_per_pair": candidate_attempts_per_pair,
+        "endpoint_attempts": config.endpoint_attempts,
+        "path_search_budget": config.path_search_budget,
+        "template_attempts": config.template_attempts,
+    }
+
+    if resume:
+        checkpoint_json = Path(checkpoint_path).with_suffix(".json")
+        if not checkpoint_json.exists():
+            raise FileNotFoundError(
+                f"Checkpoint metadata does not exist: {checkpoint_json}"
+            )
+        previous = load_constructive_plan(checkpoint_json)
+        previous_settings = previous.metadata.get("search_settings")
+        if previous_settings != search_settings:
+            raise ValueError(
+                "Checkpoint search settings do not match this run. "
+                f"checkpoint={previous_settings!r}, current={search_settings!r}"
+            )
+        layouts = [np.array(layout, copy=True) for layout in previous.layouts]
+        starts = [tuple(int(value) for value in start) for start in previous.starts]
+        goals = [tuple(int(value) for value in goal) for goal in previous.goals]
+        paths = [
+            [
+                tuple(int(value) for value in position)
+                for position in previous.paths[index, : previous.path_lengths[index]]
+            ]
+            for index in range(previous.backbone_count)
+        ]
+        opposing_values = [int(value) for value in previous.opposing_steps]
+        distances = [int(value) for value in previous.manhattan_distances]
+        pair_records = [dict(record) for record in previous.pair_records]
+        completed_pair_keys = {
+            str(record["key"]) for record in pair_records
+        }
+        seen_layouts = {
+            canonical_layout_key(layout) for layout in layouts
+        }
+
+    def snapshot_plan(complete: bool) -> ConstructivePlan:
+        packed_paths, packed_lengths = _pack_paths(paths)
+        layouts_array = (
+            np.asarray(layouts, dtype=np.uint8)
+            if layouts
+            else np.empty((0, height, width), dtype=np.uint8)
+        )
+        starts_array = (
+            np.asarray(starts, dtype=np.int64).reshape((-1, 2))
+            if starts
+            else np.empty((0, 2), dtype=np.int64)
+        )
+        goals_array = (
+            np.asarray(goals, dtype=np.int64).reshape((-1, 2))
+            if goals
+            else np.empty((0, 2), dtype=np.int64)
+        )
+        return ConstructivePlan(
+            height=height,
+            width=width,
+            seed=seed,
+            bucket_labels=tuple(bucket.label for bucket in buckets),
+            pair_records=tuple(pair_records),
+            layouts=layouts_array,
+            starts=starts_array,
+            goals=goals_array,
+            paths=packed_paths,
+            path_lengths=packed_lengths,
+            opposing_steps=np.asarray(opposing_values, dtype=np.int64),
+            manhattan_distances=np.asarray(distances, dtype=np.int64),
+            metadata={
+                "search_settings": search_settings,
+                "checkpoint": {
+                    "complete": complete,
+                    "completed_pair_count": len(pair_records),
+                },
+            },
+        )
 
     for bucket_index, bucket in enumerate(buckets):
         candidates = _candidate_pairs(bucket, height, width)
         for pair_index, (opposing, distance) in enumerate(candidates):
             key = pair_key(bucket.label, opposing, distance)
+            if key in completed_pair_keys:
+                continue
             found_indices: list[int] = []
             duplicate_count = 0
             successful_attempts = 0
@@ -232,6 +324,12 @@ def build_constructive_plan(
                     "status": status,
                 }
             )
+            completed_pair_keys.add(key)
+            if checkpoint_path is not None:
+                save_constructive_plan(
+                    snapshot_plan(complete=False),
+                    checkpoint_path,
+                )
 
     packed_paths, path_lengths = _pack_paths(paths)
     metadata = {
@@ -255,6 +353,11 @@ def build_constructive_plan(
         ),
         "dedupe_scope": "canonical_d4_backbone_layout",
         "pair_records": pair_records,
+        "search_settings": search_settings,
+        "checkpoint": {
+            "complete": True,
+            "completed_pair_count": len(pair_records),
+        },
     }
     layouts_array = (
         np.asarray(layouts, dtype=np.uint8)
@@ -271,7 +374,7 @@ def build_constructive_plan(
         if goals
         else np.empty((0, 2), dtype=np.int64)
     )
-    return ConstructivePlan(
+    final_plan = ConstructivePlan(
         height=height,
         width=width,
         seed=seed,
@@ -284,7 +387,11 @@ def build_constructive_plan(
         path_lengths=path_lengths,
         opposing_steps=np.asarray(opposing_values, dtype=np.int64),
         manhattan_distances=np.asarray(distances, dtype=np.int64),
+        metadata=metadata,
     )
+    if checkpoint_path is not None:
+        save_constructive_plan(final_plan, checkpoint_path)
+    return final_plan
 
 
 def save_constructive_plan(plan: ConstructivePlan, output: Path) -> tuple[Path, Path]:
@@ -294,16 +401,19 @@ def save_constructive_plan(plan: ConstructivePlan, output: Path) -> tuple[Path, 
     json_path = output.with_suffix(".json")
     npz_path = output.with_suffix(".npz")
     json_path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(
-        npz_path,
-        layouts=plan.layouts,
-        starts=plan.starts,
-        goals=plan.goals,
-        paths=plan.paths,
-        path_lengths=plan.path_lengths,
-        opposing_steps=plan.opposing_steps,
-        manhattan_distances=plan.manhattan_distances,
-    )
+    npz_tmp = npz_path.with_name(npz_path.name + ".tmp")
+    with npz_tmp.open("wb") as handle:
+        np.savez_compressed(
+            handle,
+            layouts=plan.layouts,
+            starts=plan.starts,
+            goals=plan.goals,
+            paths=plan.paths,
+            path_lengths=plan.path_lengths,
+            opposing_steps=plan.opposing_steps,
+            manhattan_distances=plan.manhattan_distances,
+        )
+    npz_tmp.replace(npz_path)
     metadata = {
         "schema_version": 1,
         "generation_mode": "constructive_plan",
@@ -317,7 +427,14 @@ def save_constructive_plan(plan: ConstructivePlan, output: Path) -> tuple[Path, 
         "dedupe_scope": "canonical_d4_backbone_layout",
         "pair_records": list(plan.pair_records),
     }
-    json_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+    metadata.update(plan.metadata)
+    metadata["npz_file"] = npz_path.name
+    json_tmp = json_path.with_name(json_path.name + ".tmp")
+    json_tmp.write_text(
+        json.dumps(metadata, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    json_tmp.replace(json_path)
     return json_path, npz_path
 
 
@@ -345,6 +462,12 @@ def load_constructive_plan(metadata_path: Path) -> ConstructivePlan:
             manhattan_distances=np.asarray(
                 arrays["manhattan_distances"], dtype=np.int64
             ),
+            metadata=dict(metadata.get("metadata", {}))
+            | {
+                key: metadata[key]
+                for key in ("search_settings", "checkpoint")
+                if key in metadata
+            },
         )
 
 

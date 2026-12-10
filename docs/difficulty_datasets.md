@@ -92,6 +92,7 @@ both a human-readable JSON report and an NPZ backbone store:
 ```bash
 python scripts/plan_constructive_dataset.py \
   --output /tmp/constructive-plan \
+  --checkpoint /tmp/constructive-plan-checkpoint \
   --bucket-quotas 'train=0=100,1-2=100,3-5=100,6+=100' \
   --bucket-quotas 'validation=0=20,1-2=20,3-5=20,6+=20' \
   --bucket-quotas 'test=0=20,1-2=20,3-5=20,6+=20' \
@@ -99,6 +100,12 @@ python scripts/plan_constructive_dataset.py \
   --candidate-attempts-per-pair 64 \
   --seed 42
 ```
+
+The planner checkpoints after each completed `(O,D)` pair. If interrupted,
+rerun the same command with `--resume`; it validates the search settings and
+continues from the last completed pair. Checkpoint files are written
+atomically as `/tmp/constructive-plan-checkpoint.json` and
+`/tmp/constructive-plan-checkpoint.npz`.
 
 Inspect `/tmp/constructive-plan.json` before generation. Each pair is marked
 `verified`, `partial`, or `not_found_within_budget`, with its successful
